@@ -1,31 +1,55 @@
+diff --git a/dist/game/app.js b/dist/game/app.js
+index 28d3f0e..a0cae19 100644
+--- a/dist/game/app.js
++++ b/dist/game/app.js
+@@ -617,7 +617,7 @@ function settings(){
+  <a class="action" href="./classic/index.html">클래식 열기 · 3D 지원</a>
+  <small>클래식의 이야기와 꾸미기 기록은 별도로 저장돼요.</small>
+  <small>골골송 · <a href="https://commons.wikimedia.org/wiki/File:Whiskers%27_purr.ogg" rel="noopener" target="_blank">Whiskers’ purr</a> · Adam Cuerden · Public domain</small>
+- <small class="center muted">MEOWNURI · 아스트라 K · R19</small>`)
++ <small class="center muted">MEOWNURI · R19</small>`)
+  $('#motion').onclick=()=>{s.quiet=!s.quiet;save();settings()}
+  $('#sound').onclick=()=>{toggleAudio();settings()}
+  $('#export').onclick=backup;$('#load').onclick=()=>$('#import').click()
 diff --git a/dist/index.html b/dist/index.html
-index 356b200..1ebc475 100644
+index 356b200..ef028ef 100644
 --- a/dist/index.html
 +++ b/dist/index.html
+@@ -4,7 +4,7 @@
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+ <meta name="theme-color" content="#8ecef4">
+-<title>냥누리 · 아스트라 K</title>
++<title>냥누리 · R19</title>
+ <link rel="preload" as="image" href="./art/wild.webp">
+ <link rel="stylesheet" href="./screen.css">
+ <link rel="stylesheet" href="./new/courtyard.css">
 @@ -17,7 +17,7 @@
   <section id="welcome" aria-label="게임 시작">
     <div id="wordmark">
       <h1>냥누리</h1>
 -     <div class="ribbon"><i></i>ASTRA K<i></i></div>
-+     <div class="ribbon"><i></i>ASTRA K · R19<i></i></div>
++     <div class="ribbon"><i></i>R19<i></i></div>
     </div>
     <div id="startActions" inert>
       <button class="startButton" id="startNew" aria-label="처음부터 시작"><canvas data-icon="paw" aria-hidden="true"></canvas><span>처음부터 시작</span></button>
 diff --git a/tests/title-version.test.mjs b/tests/title-version.test.mjs
 new file mode 100644
-index 0000000..c9571ab
+index 0000000..bbc3715
 --- /dev/null
 +++ b/tests/title-version.test.mjs
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,14 @@
 +import {test} from 'node:test'
 +import assert from 'node:assert/strict'
 +import {readFileSync} from 'node:fs'
 +
-+test('The opening ribbon shows the model and the same build as settings',()=>{
++test('The opening ribbon shows only the version, matching the tab and settings',()=>{
 + const title=readFileSync(new URL('../dist/index.html',import.meta.url),'utf8')
 + const app=readFileSync(new URL('../dist/game/app.js',import.meta.url),'utf8')
-+ const version=app.match(/아스트라 K · (R[\d.]+)/)?.[1]
++ const version=app.match(/MEOWNURI · (R[\d.]+)/)?.[1]
 + assert.ok(version)
 + const text=title.match(/<div class="ribbon">(.+?)<\/div>/)?.[1].replace(/<[^>]+>/g,'')
-+ assert.equal(text,'ASTRA K · '+version)
++ assert.equal(text,version)
++ assert.ok(title.includes('<title>냥누리 · '+version+'</title>'))
++ assert.doesNotMatch(title+app,/(?:ASTRA|아스트라) *K/i)
 +})
