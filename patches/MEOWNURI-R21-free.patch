@@ -1,0 +1,851 @@
+diff --git a/dist/game/app.js b/dist/game/app.js
+index a0cae19..986e762 100644
+--- a/dist/game/app.js
++++ b/dist/game/app.js
+@@ -1,3 +1,5 @@
++import {frontierKey,packVillage,readVillage,freshVillage,bundles,frontierSites,builds,countBuilt,complete,buildTitle,buildAt,hint,missing} from './frontier.js'
++import {fieldSpots,reach} from './field.js'
+ import {dance} from './dance.js'
+ import {gestures} from './gestures.js'
+ import {projects,available,siteWorkshop} from './settlement.js'
+@@ -40,10 +42,10 @@ function warn(){
+  mode==='changed'?'다른 탭에서 저장했어요. 내보내기 후 새로고침하세요.':'자동 저장 불가 · 설정에서 파일로 내보내세요.'
+ }
+ function save(){
+- if(!['invalid','changed'].includes(mode))mode=persist(storage,s)?'ok':'volatile'
++ if(!['invalid','changed'].includes(mode))mode=s.frontier?storeVillage():persist(storage,s)?'ok':'volatile'
+  warn();render();return mode==='ok'
+ }
+-addEventListener('storage',e=>{if(e.key===key||e.key===null){mode='changed';warn()}})
++addEventListener('storage',e=>{if(e.key===(s.frontier?frontierKey:key)||e.key===null){mode='changed';warn()}})
+ function panel(title,html,dispose=null){
+  if(!dialog.open)returnTo=document.activeElement
+  cleanup?.();cleanup=dispose;world.stop();world.paused=true
+@@ -53,10 +55,12 @@ function panel(title,html,dispose=null){
+  dialog.scrollTop=0;$('#close').focus({preventScroll:true})
+  return root
+ }
++let newNeighbor
+ function close(){
+  cleanup?.();cleanup=null;dialog.close();world.paused=false;world.dirty=true
+  if(returnTo?.isConnected)returnTo.focus?.({preventScroll:true})
+  returnTo=null
++ if(newNeighbor){toast(newNeighbor);newNeighbor=null;world.emote('heart')}
+ }
+ $('#close').onclick=close
+ dialog.oncancel=e=>{e.preventDefault();close()}
+@@ -71,7 +75,7 @@ const items=bag=>`<div class="strip">${Object.entries(bag).map(([k,n])=>`<span t
+ const gains=bag=>Object.entries(bag).map(([k,n])=>resources[k]+' +'+n).join(' · ')
+ const world=new World($('#scene'),$('#goal'),()=>s,n=>petPanel(n))
+ steering(world,$('#joystick'))
+-world.shop=construction
++world.shop=construction;world.notice=toast
+ world.commit=save
+ world.theme=()=>s.walk&&!tracking(s)&&s.day!==3&&s.day!==6?'yard':scoreFor(current(s)?.id,s.day)
+ world.onTrail=()=>{
+@@ -89,6 +93,7 @@ world.arrive=()=>{
+ }
+ function depart(to){
+  if(dialog.open)close()
++ if(s.frontier&&!frontierSites(s).includes(to))return
+  if(!beginRoute(s,to))return
+  world.stop();world.view.reset();world.flip=false
+  save()
+@@ -101,9 +106,9 @@ world.feed=name=>giveCare(name,true)
+ world.noFish=()=>needFish(()=>petPanel('삼색이'))
+ world.visit=key=>bench(key,true)
+ function bench(key,visit=false){
+- workbench({s,key,visit,panel,close,save,items,menu:construction})
++ workbench({s,key,visit,panel,close,save:saveBuild(),items,menu:construction})
+ }
+-world.rest=()=>film.open('play',{scene:siteArt(here(s)),last:'마당으로',done:()=>world.emote('heart')})
++world.rest=()=>film.open('play',{scene:siteArt(here(s),s.frontier?s:undefined),last:'마당으로',done:()=>world.emote('heart')})
+ world.onWalk=active=>{
+  $('#mission').classList.toggle('onWay',active)
+  $('#yardAction').disabled=active
+@@ -129,6 +134,80 @@ addEventListener('keyup',e=>world.releaseKey(e.code))
+ function toggleAudio(){
+  s.sound=!s.sound;sound(s.sound);save();if(s.sound)chime('tap')
+ }
++let villageRaw=null
++function storeVillage(){
++ try{
++  if(!storage)return 'volatile'
++  if(storage.getItem(frontierKey)!==villageRaw)return 'changed'
++  const raw=JSON.stringify(packVillage(s))
++  storage.setItem(frontierKey,raw);villageRaw=raw
++  return 'ok'
++ }catch{return 'volatile'}
++}
++function openVillage(){
++ try{villageRaw=storage?.getItem(frontierKey)??null}catch{villageRaw=null}
++ const enter=inherit=>{
++  try{
++   const next=villageRaw!==null?readVillage(JSON.parse(villageRaw)):freshVillage(s,inherit)
++   if(dialog.open)close()
++   s=next;mode=storeVillage();warn();sound(s.sound);start.enter()
++   if(!s.walk)toast(s.harvests?'다시 만났어요! '+sites[s.here]:'재료를 누르거나 핸들로 다가가세요')
++  }catch{panel('개척 기록을 보호했어요','<p>기록을 읽지 못해 원본을 유지했어요. 본편은 계속할 수 있어요.</p>')}
++ }
++ if(villageRaw!==null||!s.finished)return enter(false)
++ panel('어디서 시작할까요?', '<p>이야기와 따로 저장돼요. 만든 건물과 가방을 가지고 올 수도 있어요.</p>'+action('inherit','내 마을을 복사해 이어 짓기',true)+action('emptyVillage','빈 들판에서 시작하기'))
++ $('#inherit').onclick=()=>enter(true)
++ $('#emptyVillage').onclick=()=>enter(false)
++}
++function villageHud(){
++ const k=s.here
++ $('#mission small').textContent=sites[k]+' · '+countBuilt(s)+'/7'
++ $('#mission span span').textContent=hint(s)
++ $('#goal').hidden=true
++ $('#taskTool').hidden=false
++ $('#taskTool').innerHTML=icon('hammer',23)+'<span>건설</span>'
++ $('#taskTool').title='개척 건설판';$('#taskTool').setAttribute('aria-label','개척 건설판')
++ $('#taskTool').onclick=villageBuild
++ $('#explore').hidden=false
++}
++function forage(){
++ if(s.walk)return routeHint()
++ const next=fieldSpots(world)[0]
++ if(next){if(dialog.open)close();reach(world,next)}
++ else toast('잠시 뒤 새 재료가 돋아나요')
++}
++function villageBuild(){
++ const notes={house:'모카가 이사 와요',planter:'나비를 따라 콩이가 와요',bridge:'할미가 다리를 건너와요',dock:'호박이 와요 · 낚시 보상 증가',workshop:'채집량 두 배',beacon:'바람이 와요 · 별고래 밤바다 개방',square:'레오가 와요 · 구름 성문 개방'}
++ const root=panel('개척 건설판 · '+countBuilt(s)+' / 7',items(s.bag)+
++ builds.map(k=>{
++  const done=complete(s,k),civic=projects[k],site=buildAt(k),short=missing(s,k)
++  const need=civic&&!available(s,k)?(k==='beacon'?'먼저 부두를 지어요':'다리와 집, 공방이 필요해요'):''
++  const label=need?'준비 중':site!==s.here?'걸어가기':done?(civic?'완성':'꾸미기'):short.length?'재료 찾기':civic?'조립하기':'짓기'
++  const sub=need||(short.length&&!done?'부족한 재료 · '+short.join(', '):notes[k])
++  return '<div class="vPlan'+(done?' made':'')+'">'+icon(({bridge:'wood',beacon:'bell',square:'sign'})[k]||k,36)+'<div><b>'+buildTitle(k)+(done?' ✓':civic?' '+(s.projects?.[k]||0)+'/3':'')+'</b><small>'+sites[site]+' · '+sub+'</small></div><button class="action mini" data-plan="'+k+'" '+(need||done&&civic&&site===s.here?'disabled':'')+'>'+label+'</button></div>'
++ }).join('')+action('vBag','가방 살펴보기'))
++ for(const btn of root.querySelectorAll('[data-plan]'))btn.onclick=()=>{
++  const k=btn.dataset.plan
++  if(s.here!==buildAt(k))return depart(buildAt(k))
++  if(complete(s,k)&&!projects[k])return bench(k)
++  if(projects[k])return project(k)
++  if(!missing(s,k).length)return bench(k)
++  const needs=Object.keys(BLUEPRINTS[k].cost).filter(id=>s.bag[id]<BLUEPRINTS[k].cost[id])
++  const where=frontierSites(s).filter(site=>bundles[site].some(([id])=>needs.includes(id)))
++  panel(buildTitle(k),'<p>더 필요한 재료 · '+missing(s,k).join(', ')+'</p>'+where.map(site=>action('seek'+site,(site===s.here?'여기서 줍기':'걷기')+' · '+sites[site]+' ('+bundles[site].filter(([id])=>needs.includes(id)).map(([id])=>resources[id]).join(', ')+')',site===s.here)).join(''))
++  for(const site of where)$('#seek'+site).onclick=()=>{if(site===s.here){close();toast('반짝이는 재료를 눌러요')}else depart(site)}
++ }
++ $('#vBag').onclick=bag
++}
++function villageLog(){
++ const group=friends(s)
++ const root=panel('자유 개척 · 내 마을', '<div class="card"><strong>'+sites[s.here]+' · 건설 '+countBuilt(s)+'/7</strong><p>채집 '+s.harvests+'번 · 다진 길 '+(s.paths?.length||0)+'개</p><small>완성한 집이나 방석을 끌어 자리를 바꿔 보세요. 가방의 생선을 친구에게 끌어 줄 수도 있어요.</small></div>'+
++ '<div class="profileGrid">'+group.map(n=>'<button class="action" data-pal="'+n+'">'+icon(n,36)+n+' ♥ '+s.bond[n]+'</button>').join('')+'</div>'+action('albumFree','여행 앨범')+action('plansFree','건설판 열기',true))
++ for(const b of root.querySelectorAll('[data-pal]'))b.onclick=()=>{if(!s.walk)petPanel(b.dataset.pal);else toast('도착한 뒤 만나요')}
++ $('#albumFree').onclick=()=>album(s,panel)
++ $('#plansFree').onclick=s.walk?travel:villageBuild
++}
++
+ function profile(){
+  const entries=[
+   ['returnHome','house','홈',()=>{close();start.home()}],['settings','gear','설정',settings],
+@@ -140,7 +219,7 @@ function profile(){
+  if(s.walk||tracking(s))entries.splice(4)
+  entries.push(['album','book','여행 앨범',()=>album(s,panel)])
+  if(s.walk)entries.push(['area','sign','걸을 길 확인',travel])
+- if(!s.walk&&!tracking(s)&&!s.take&&!s.atPorch&&!s.dusk&&s.night===undefined&&(s.finished||s.day>1||s.step>=3))entries.push(['area','sign','걸어서 탐험',travel])
++ if(!s.walk&&!tracking(s)&&!s.take&&!s.atPorch&&!s.dusk&&s.night===undefined&&(s.frontier||s.finished||s.day>1||s.step>=3))entries.push(['area','sign','걸어서 탐험',travel])
+  panel('삼색이',`<div class="between"><strong>친밀도</strong><span>${icon('heart',24)} ${s.bond['삼색이']}</span></div><div class="profileGrid">${entries.map(([id,k,n])=>action(id,icon(k,30)+n)).join('')}</div>
+  <small>왼쪽 발바닥을 밀어 이동 · 길게 밀면 달리기 · 빈 곳을 끌어 회전 · 두 손가락으로 확대와 이동 · 빈 곳 두 번 톡으로 원래 시점</small>
+  <small>집과 그릇은 끌어서 옮겨요. 생선을 밥그릇이나 친구에게 끌어 주세요.</small>`)
+@@ -150,6 +229,7 @@ function pursueFromMenu(){close();pursue()}
+ $('#stock').onclick=bag;$('#profile').onclick=profile
+ $('#yardAction').onclick=$('#mission').onclick=$('#goal').onclick=pursue
+ function yardLabel(){
++ if(s.frontier&&!s.walk)return s.here==='coast'?'낚시하기':s.here==='woods'?'김밥나무':'재료 줍기'
+  if(s.walk)return tracking(s)?'길 안내':'표지 · 사진'
+  if(current(s)?.id==='moka'&&here(s)===destination(s))return '풀숲 살피기'
+  if(!s.finished&&here(s)!==destination(s))return sites[destination(s)]+' 가기'
+@@ -183,6 +263,7 @@ function render(){
+  $('#profile').innerHTML=icon('삼색이',43)
+  $('#stock').innerHTML=`<span>${icon('fish',23)} ${s.bag.fish}</span><span>${icon('wood',22)} ${s.bag.wood}</span>`
+  $('#stock').setAttribute('aria-label','재료 가방 · 생선 '+s.bag.fish+' · 나무 '+s.bag.wood)
++ $('#explore').hidden=true
+  showStoryTool(b)
+  $('#mission').innerHTML=`<span><small>${s.finished?'열흘의 기록':s.day+'일차　'+(s.step+1)+' / '+d.beats.length}</small><span>${caption(s)}</span></span>`
+  if(!s.dusk&&(s.take||s.night!==undefined||s.atPorch)){
+@@ -198,7 +279,8 @@ function render(){
+   $('#taskTool').hidden=true
+  }
+  $('#goal').hidden=!!s.walk||here(s)!==destination(s)||s.finished;$('#goal').setAttribute('aria-label',caption(s))
+- paintIcons($('#hud'));world.alignGoal();world.dirty=true
++ if(s.frontier&&!s.walk)villageHud()
++ paintIcons($('#hud'));paintIcons($('#yardDock'));world.alignGoal();world.dirty=true
+ }
+ // One optional, relevant tool, never a separate gate on the main story.
+ function showStoryTool(b){
+@@ -225,6 +307,11 @@ function pursue(){
+  if(s.page||film.active||start.showing||dialog.open||world.target?.done||$('#mission').disabled)return
+  const b=current(s)
+  if(s.walk)return tracking(s)?routeHint():roadside(world,panel,close,save,travel)
++ if(s.frontier){
++  if(s.here==='coast')return fishing(null)
++  if(s.here==='woods')return grove(()=>{s.gimbap=true;save()})
++  return forage()
++ }
+  if(!b)return endingPanel()
+  if(here(s)!==destination(s)||tracking(s)&&!s.take)return depart(destination(s))
+  if(s.night!==undefined)return retryNight()
+@@ -360,7 +447,7 @@ function perform(b,i,fromBox=false){
+   const seq=b.id==='prepare'?nightTakes(i,s.choices.plan):earlyTakes[b.id].map(a=>[...a])
+   if(b.id==='sunset'&&(s.sunsetStyle&2))seq[1][0]='까미에게 기대어 노을 보기'
+   if(b.id==='answer')seq[0][0]=['방울을 흔들어 곰 유인하기','까미와 굴에 숨기','다친 곰에게 생선 놓기'][i]
+-  return play('story',{seq,manual:propGate(b.id,i,s.choices.plan),direct:firstDays(b.id,s.choices,i,s.sunsetStyle),scene:siteArt(here(s)),
++  return play('story',{seq,manual:propGate(b.id,i,s.choices.plan),direct:firstDays(b.id,s.choices,i,s.sunsetStyle),scene:siteArt(here(s),s.frontier?s:undefined),
+    last:b.id==='prepare'?(i===2?'2일차 마치기':'그날 밤의 기억'):b.id==='sunset'?'저녁 보내기':'계속하기',
+    done:()=>{
+     if(b.id==='prepare'&&i!==2){s.night=i;delete s.take;save();return retryNight()}
+@@ -438,6 +525,7 @@ function fishing(beat,resume){
+  })
+ }
+ function gather(){
++ if(s.frontier){if(dialog.open)close();return forage()}
+  if(dialog.open)close()
+  const start=s.gathered||0
+  film.open('gather',{last:'채집 마치기',resume:start?{part:start-1,waiting:true}:null,
+@@ -468,17 +556,28 @@ function giveCare(name,feed){
+   }
+   const solo=name==='삼색이'
+   film.open(solo?(feed?'selfFeed':'groom'):feed?'feed':'pet',{
+-   scene:siteArt(here(s)),friend:name,seq:solo?(feed?[['생선 냄새 맡기',3.8,'soloSniff'],['한 입 베어 먹기',4.8,'soloEat']]:[reels.play[1]]):[...(feed?reels.feed:reels.pet.slice(0,2)),...reels.twine],done
++   scene:siteArt(here(s),s.frontier?s:undefined),friend:name,seq:solo?(feed?[['생선 냄새 맡기',3.8,'soloSniff'],['한 입 베어 먹기',4.8,'soloEat']]:[reels.play[1]]):[...(feed?reels.feed:reels.pet.slice(0,2)),...reels.twine],done
+   })
+  }
+ function bag(){
+  if(s.walk||tracking(s))return routeHint()
+  panel('재료 가방',`<div class="grid">${Object.entries(resources).map(([k,v])=>`<div class="pocket">${icon(k,40)}${v} ${s.bag[k]}</div>`).join('')}</div>
+- <p>${s.built.length} / ${Object.keys(BLUEPRINTS).length} 건축 완료</p><div class="row">${action('forest','채집하기')}${action('make','건설하기',true)}</div>`)
++ <p>${s.frontier?countBuilt(s):s.built.length} / ${s.frontier?builds.length:Object.keys(BLUEPRINTS).length} 건축 완료</p><div class="row">${action('forest','채집하기')}${action('make','건설하기',true)}</div>`)
+  $('#forest').onclick=gather;$('#make').onclick=construction
+ }
+-function project(k){siteWorkshop(s,k,panel,save,close,fx)}
++function saveBuild(){
++ if(!s.frontier)return save
++ const before=friends(s),workshop=complete(s,'workshop')
++ return ()=>{
++  const guest=friends(s).find(n=>!before.includes(n))
++  if(guest)newNeighbor='새 이웃이 왔어요 · '+guest
++  else if(!workshop&&complete(s,'workshop'))newNeighbor='공방 완성! 채집량이 두 배가 돼요'
++  return save()
++ }
++}
++function project(k){siteWorkshop(s,k,panel,saveBuild(),close,fx)}
+ function construction(){
++ if(s.frontier)return villageBuild()
+  const civic=Object.entries(projects).map(([k,[title]])=>{
+   const n=s.projects?.[k]||0
+   const need=k==='square'?'다리와 작은 고양이집, 공방을 먼저 지어요.':'낚시 부두를 먼저 지어요.'
+@@ -540,6 +639,7 @@ function studio(result=s.decorated,original=s.home,step=0){
+  }
+ }
+ function journal(){
++ if(s.frontier)return villageLog()
+  const completed=dayAt(s.day,s.step)+(s.finished?1:0)
+  panel('열흘의 발자국',`<div class="between"><strong>이야기 ${completed} / ${total}</strong><small>친구 ${friends(s).length-1} / 7</small></div>
+  ${action('resume',s.finished?'결말 다시 보기':caption(s),true)}
+@@ -578,17 +678,18 @@ function travel(){
+   $('#quitTrail').onclick=()=>{delete s.walk;world.road=null;close();world.reset();save()}
+   return
+  }
+- const list=Object.keys(sites).filter(k=>(k!=='castle'||s.day>=8)&&(k!=='stars'||s.day>=4))
++ const list=s.frontier?frontierSites(s):Object.keys(sites).filter(k=>(k!=='castle'||s.day>=8)&&(k!=='stars'||s.day>=4))
+  panel('걸어서 탐험', '<strong>지금 있는 곳 · '+sites[here(s)]+'</strong><small>다진 길 '+(s.paths?.length||0)+'개 · 건물 '+s.built.length+'개</small>'+
+  list.filter(k=>k!==here(s)).map(k=>action('walk'+k,sites[k]+'까지 걷기',k===destination(s))).join('')+
++ (s.frontier?'<small>'+(!list.includes('stars')?'등대 → 별고래 밤바다　':'')+(!list.includes('castle')?'마을 확장 → 구름 성문':'')+'</small>':'')+
+  (here(s)==='woods'&&!tracking(s)&&s.day!==2&&s.day!==3&&s.day!==6?action('picnic','김밥나무 그늘에서 쉬기'):''))
+  for(const k of list)if($('#walk'+k))$('#walk'+k).onclick=()=>depart(k)
+  if($('#picnic'))$('#picnic').onclick=()=>grove(()=>{s.gimbap=true;save()})
+ }
+ function endingPanel(){
+  panel('10일차 끝 · '+endings[ending(s)],`<div class="center">${icon('까미',65)}${icon('삼색이',73)}${icon('레오',67)}</div><p>${endingLines[ending(s)]}</p>
+- ${action('free','친구들과 산책하기',true)}${action('history','열흘의 기록')}${action('restartStory','이야기 다시 시작하기')}`)
+- $('#free').onclick=travel;$('#history').onclick=journal
++ ${action('postVillage','자유 개척',true)}${action('free','친구들과 산책하기')}${action('history','열흘의 기록')}${action('restartStory','이야기 다시 시작하기')}`)
++ $('#postVillage').onclick=openVillage;$('#free').onclick=travel;$('#history').onclick=journal
+  $('#restartStory').onclick=()=>confirmChange('친밀도, 재료, 건물과 꾸미기를 유지하고 이야기와 선택 기록을 초기화합니다.',()=>replay(s))
+ }
+ function confirmChange(note,get){
+@@ -597,19 +698,25 @@ function confirmChange(note,get){
+  $('#apply').onclick=()=>{s=get();mode='new';sound(s.sound);world.reset();close();save();start.enter()}
+ }
+ function backup(){
+- const url=URL.createObjectURL(new Blob([JSON.stringify(s,null,2)],{type:'application/json'}))
+- const link=document.createElement('a');link.href=url;link.download=`MEOWNURI_SOL17_Day${s.day}.json`;link.click();setTimeout(()=>URL.revokeObjectURL(url),3000)
++ const url=URL.createObjectURL(new Blob([JSON.stringify(s.frontier?packVillage(s):s,null,2)],{type:'application/json'}))
++ const link=document.createElement('a');link.href=url;link.download=s.frontier?'MEOWNURI_Free.json':`MEOWNURI_SOL17_Day${s.day}.json`;link.click();setTimeout(()=>URL.revokeObjectURL(url),3000)
+ }
+ $('#import').onchange=async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return
+  try{
+   if(f.size>1e6)throw Error()
+-  const {data,note}=importData(JSON.parse(await f.text()))
++  const raw=JSON.parse(await f.text())
++  if(s.frontier){
++   const village=readVillage(raw)
++   return confirmChange('현재 개척 마을을 파일 속 마을로 바꿔요. 본편은 그대로예요.',()=>village)
++  }
++  if(raw.format==='MEOWNURI:FRONTIER:1')throw Error()
++  const {data,note}=importData(raw)
+   confirmChange(note,()=>data)
+  }catch{panel('파일을 읽지 못했어요','<p>냥누리 저장 파일을 확인해 주세요. 현재 기록은 유지됩니다.</p>')}
+ }
+ function settings(){
+- panel('냥누리 · 설정',`<div class="card"><h3>상자에서 왕국까지</h3><small>땅을 눌러 걷고, 위쪽 미션판이나 마당의 대상을 눌러 진행해요. 고양이를 직접 눌러 돌볼 수 있어요.</small><small>방향키나 WASD를 길게 누르면 빨라져요 · E로 진행 · J로 일지 · B로 가방</small></div>
++ panel('냥누리 · 설정',`<div class="card"><h3>${s.frontier?'자유 개척 · 본편과 별도 저장':'상자에서 왕국까지'}</h3><small>땅을 눌러 걷고, 위쪽 미션판이나 마당의 대상을 눌러 진행해요. 고양이를 직접 눌러 돌볼 수 있어요.</small><small>방향키나 WASD를 길게 누르면 빨라져요 · E로 진행 · J로 일지 · B로 가방</small></div>
+  <div class="row">${action('sound','소리 '+(s.sound?'끄기':'켜기'))}${action('motion',s.quiet?'움직임 늘리기':'움직임 줄이기')}</div>
+  <h3>${mode==='ok'?'자동 저장됨':mode==='new'?'첫 행동부터 자동 저장':'자동 저장 중단'}</h3>
+  <small>이 브라우저에서 이어 할 수 있어요. 기기를 바꾸기 전에 기록을 내보내세요.</small>
+@@ -617,18 +724,25 @@ function settings(){
+  <a class="action" href="./classic/index.html">클래식 열기 · 3D 지원</a>
+  <small>클래식의 이야기와 꾸미기 기록은 별도로 저장돼요.</small>
+  <small>골골송 · <a href="https://commons.wikimedia.org/wiki/File:Whiskers%27_purr.ogg" rel="noopener" target="_blank">Whiskers’ purr</a> · Adam Cuerden · Public domain</small>
+- <small class="center muted">MEOWNURI · R19</small>`)
++ <small class="center muted">MEOWNURI · R21</small>`)
+  $('#motion').onclick=()=>{s.quiet=!s.quiet;save();settings()}
+  $('#sound').onclick=()=>{toggleAudio();settings()}
+  $('#export').onclick=backup;$('#load').onclick=()=>$('#import').click()
+ }
+ let observed=loaded.raw
+ function reload(){
++ const leaving=s.frontier
++ if(leaving&&mode==='ok')storeVillage()
++ let exists=false
++ try{exists=!!storage?.getItem(frontierKey)}catch{}
++ $('#frontier span').textContent=exists?'개척 이어하기':'자유 개척'
++ $('#frontier').setAttribute('aria-label',exists?'자유 개척 이어하기':'자유 개척')
+  const current=resolveStart(storage)
+  const pref=s.sound
+  s=current.state;mode=current.status;observed=current.raw
+  if(mode==='new')s.quiet=matchMedia('(prefers-reduced-motion: reduce)').matches
+  if(current.status!=='ok')s.sound=pref
++ if(leaving)sound(s.sound)
+  warn();render()
+  return current
+ }
+@@ -725,6 +839,10 @@ world.dance=()=>{
+ }
+ const lobby=$('#welcome')
+ gestures(lobby,{surface:lobby,layers:[],accept:t=>!t.closest('button'),change:()=>{},swipe:world.dance})
++$('#frontier').onclick=openVillage
++$('#explore').onclick=travel
++$('#mission').onclick=()=>s.frontier&&!s.walk?villageLog():pursue()
++addEventListener('pagehide',()=>{if(s.frontier&&mode==='ok')storeVillage()})
+ $('#startActions').inert=false
+ const requested=new URLSearchParams(location.search)
+ const clipName=requested.get('scene')
+diff --git a/dist/game/field.js b/dist/game/field.js
+new file mode 100644
+index 0000000..d7c5797
+--- /dev/null
++++ b/dist/game/field.js
+@@ -0,0 +1,71 @@
++import {stamp} from './sprites.js'
++import {bundles,pick} from './frontier.js'
++import {resources} from './model.js'
++import {fx} from './sound.js'
++export function fieldSpots(w){
++ const s=w.state(),f=w.size
++ if(!s.frontier||s.walk||w.time<w.regrow)return []
++ const out=[]
++ for(let i=0;i<3;i++){
++  if((s.plots[s.here]||0)&(1<<i))continue
++  const size=Math.max(35,Math.min(66,.40*f))
++  const x=w.w*[.18,.5,.82][i],y=w.h*(w.floor+(w.bottom-w.floor)*[.78,.28,.76][i])
++  out.push({x,y,size,site:s.here,i,k:bundles[s.here][i][0]})
++ }
++ return out
++}
++export function harvest(w,spot){
++ const s=w.state()
++ if(!spot||w.lift||w.time<w.regrow)return
++ const got=pick(s,spot.site,spot.i)
++ if(!got)return
++ if(got.refresh)w.regrow=w.time+2.8
++ w.lift={...spot,...got,start:w.time}
++ w.commit();fx('rustle')
++ w.notice(resources[got.k]+' +'+got.n+'　·　'+resources[got.k]+' '+s.bag[got.k]+'개')
++}
++export function reach(w,spot){
++ if(!spot||w.target?.done)return
++ if(w.lift){w.lift.next=spot;return}
++ w.stop()
++ w.onWalk?.(true)
++ w.walk(spot.x,spot.y,()=>harvest(w,spot))
++}
++export function fieldFrame(w,manual){
++ const c=w.c,s=w.state(),t=w.time,spots=fieldSpots(w)
++ if(manual&&!w.lift)harvest(w,spots.find(p=>Math.hypot(p.x-w.x,(p.y-w.y)*1.4)<w.size*.39))
++ for(const p of spots){
++  if(s.plots[s.here]&(1<<p.i)||w.regrow>t)continue
++  const j=s.quiet?0:Math.sin(t*3+p.i*2)
++  c.save();c.translate(p.x,p.y)
++  c.fillStyle='#ffed9377';c.strokeStyle='#fff6cd';c.lineWidth=2.5;c.beginPath()
++  c.ellipse(0,0,p.size*.58,p.size*.24,0,0,Math.PI*2);c.fill();c.stroke()
++  stamp(c,p.k,0,-2-2*j,p.size)
++  c.fillStyle='white';c.font='bold '+Math.round(p.size*.43)+'px sans-serif';c.fillText('✦',p.size*.34,-p.size*.69+j*3);c.restore()
++ }
++ const a=w.lift
++ if(a){
++  const v=Math.min(1,(t-a.start)/1.1),q=1-(1-v)**2
++  const x=a.x+(w.x-a.x)*q,y=a.y+(w.y-w.size*1.06-a.y)*q
++  c.save();c.globalAlpha=Math.min(1,(1-v)*4)
++  stamp(c,a.k,x,y,a.size*(1+.28*Math.sin(Math.PI*v)))
++  c.restore()
++  if(v>=1){w.lift=null;fx('drop');if(a.next&&!manual&&a.next.site===s.here)reach(w,a.next)}
++ }
++}
++
++// Ground the row of movable objects on a shared grassy bank.
++export function bank(c,row){
++ if(!row.length)return
++ const first=row[0],last=row.at(-1),x=first.x-first.width/2-5
++ const y=first.y-3,w=last.x+last.width/2+5-x
++ c.save()
++ for(const [dy,color] of [[11,'#734128'],[8,'#b27240'],[3,'#528637'],[0,'#a6d956']]){
++  c.fillStyle=color;c.beginPath();c.roundRect(x,y+dy-4,w,10,4);c.fill()
++ }
++ for(let i=8;i<w-8;i+=17){
++  c.fillStyle='#d1f175';c.fillRect(x+i,y,6,3)
++  c.fillStyle='#8c572e';c.fillRect(x+i+5,y+11,4,4)
++ }
++ c.restore()
++}
+diff --git a/dist/game/frontier.js b/dist/game/frontier.js
+new file mode 100644
+index 0000000..a652136
+--- /dev/null
++++ b/dist/game/frontier.js
+@@ -0,0 +1,81 @@
++// This save has its own envelope. Story progress and backups are never written here.
++import {initial,parseState,add,BLUEPRINTS,resources} from './model.js'
++import {sites,restorePaths} from './trail.js'
++import {projects,available} from './settlement.js'
++export const frontierKey='meownuri:frontier:1'
++const carry=['bag','bond','built','home','sound','quiet','decorated','history','activity','layout','projects','finishes','furnish','paths','markers','gimbap','gathered','here','walk']
++export const bundles={
++ meadow:[['wood',6],['fiber',4],['wood',6]],
++ woods:[['wood',8],['stone',5],['fiber',6]],
++ coast:[['stone',4],['scrap',4],['wood',5]],
++ stars:[['fiber',8],['scrap',5],['stone',8]],
++ castle:[['wood',10],['stone',8],['scrap',6]]
++}
++export const builds=['house','planter','bridge','dock','workshop','beacon','square']
++export const complete=(s,k)=>s.built.includes(k)||s.projects?.[k]===3
++export const countBuilt=s=>builds.filter(k=>complete(s,k)).length
++export const buildAt=k=>['dock','beacon'].includes(k)?'coast':'meadow'
++export const buildTitle=k=>BLUEPRINTS[k]?.name||projects[k]?.[0]
++export function frontierSites(s){
++ return Object.keys(sites).filter(k=>k==='castle'?complete(s,'square'):k==='stars'?complete(s,'beacon'):true)
++}
++export function freshVillage(story,inherit=false){
++ const s={...initial(),frontier:true,here:'meadow',furnish:1,sound:story.sound,quiet:story.quiet,harvests:0,plots:{}}
++ s.bag={fish:2,wood:0,stone:0,fiber:0,scrap:0}
++ if(inherit){
++  if(!story.finished)throw Error('먼저 열흘의 이야기를 마쳐 주세요.')
++  for(const k of carry)if(!['walk','here'].includes(k)&&story[k]!==undefined)s[k]=JSON.parse(JSON.stringify(story[k]))
++ }
++ return s
++}
++export function packVillage(s){
++ if(!s.frontier)throw Error('개척 기록을 확인해 주세요.')
++ const v={format:'MEOWNURI:FRONTIER:1',plots:s.plots,harvests:s.harvests}
++ for(const k of carry)if(s[k]!==undefined)v[k]=s[k]
++ return v
++}
++export function readVillage(v){
++ if(v?.format!=='MEOWNURI:FRONTIER:1'||!v.bag||!Array.isArray(v.built)||!Object.hasOwn(sites,v.here))throw Error('자유 개척 저장 파일을 확인해 주세요.')
++ if(Object.keys(resources).some(k=>!Number.isInteger(v.bag[k])||v.bag[k]<0||v.bag[k]>999))throw Error('가방 기록을 확인해 주세요.')
++ const base=initial()
++ for(const k of carry)if(v[k]!==undefined)base[k]=v[k]
++ const s={...parseState(base),frontier:true,plots:{},harvests:Number.isSafeInteger(v.harvests)&&v.harvests>0?v.harvests:0}
++ restorePaths(s,v)
++ if(['beacon','square'].some(k=>s.projects?.[k]&&!available(s,k)))throw Error('건설 순서를 확인해 주세요.')
++ if(!frontierSites(s).includes(s.here)||s.walk&&!frontierSites(s).includes(s.walk.to))throw Error('열리지 않은 길이에요.')
++ for(const site in sites){
++  const n=v.plots?.[site]
++  if(Number.isInteger(n)&&n>0&&n<7)s.plots[site]=n
++ }
++ return s
++}
++export function pick(s,site,i){
++ if(!s.frontier||s.walk||s.here!==site||!Number.isInteger(i)||i<0||i>2)return
++ const mask=s.plots[site]||0
++ if(mask&(1<<i))return
++ const [k,n]=bundles[site][i],old=s.bag[k]
++ add(s,{[k]:n*(complete(s,'workshop')?2:1)})
++ s.harvests++
++ const next=mask|(1<<i)
++ s.plots[site]=next===7?0:next
++ return {k,n:s.bag[k]-old,refresh:next===7}
++}
++export function missing(s,k){
++ return Object.entries(BLUEPRINTS[k]?.cost||{}).filter(([id,n])=>s.bag[id]<n).map(([id,n])=>resources[id]+' '+(n-s.bag[id]))
++}
++export function hint(s){
++ const site=s.here,n=s.harvests
++ if(!n&&!countBuilt(s))return '빛나는 재료를 주워요'
++ if(!complete(s,'house')&&site==='meadow'){
++  const short=missing(s,'house')
++  return short.length?short.join(' · ')+' 더 모으기':'모카의 집을 지어요'
++ }
++ const k=builds.find(k=>!complete(s,k)&&buildAt(k)===site&&(!projects[k]||available(s,k))&&!missing(s,k).length)
++ if(k)return buildTitle(k)+' 짓기'
++ if(site==='coast')return complete(s,'dock')?'부두에서 낚시하기':'부두 재료를 모아요'
++ if(site==='woods')return '김밥나무를 찾아봐요'
++ if(!complete(s,'dock'))return '조개 해변으로 걸어요'
++ if(!complete(s,'workshop'))return '공방 재료를 모아요'
++ if(!complete(s,'beacon'))return '해변에 등대를 세워요'
++ return '친구들과 자유롭게 놀아요'
++}
+diff --git a/dist/game/space.js b/dist/game/space.js
+index 4645e62..07525aa 100644
+--- a/dist/game/space.js
++++ b/dist/game/space.js
+@@ -15,7 +15,7 @@ export function rearrange(row,key,x){
+ export function furniture(s,scene,w,h,f,top){
+  const objects=[]
+  const item=(name,width,extras={})=>({name,width,...extras})
+- if(scene==='meadow'&&!(s.day===1&&s.step===0)){
++ if(scene==='meadow'&&(s.frontier||!(s.day===1&&s.step===0))){
+   const nest={nest:true}
+   objects.push(item('open',1.02,nest))
+   if(s.furnish){
+diff --git a/dist/game/start.css b/dist/game/start.css
+index 65d66c3..f3197a5 100644
+--- a/dist/game/start.css
++++ b/dist/game/start.css
+@@ -374,3 +374,14 @@ dialog.newPage{padding:0 0 19px;max-height:93dvh;overflow:auto;text-align:center
+  #court.perform #sceneBoard:has(#storyStrip:not([hidden])){width:min(700px,calc(100% - 140px));padding:3px 6px}
+  #prologueDay{top:5%}
+ }
++
++/* Free village. Keep the story's three main controls and its save in place. */
++#frontier{left:auto;right:var(--right);background:linear-gradient(#e8ffbd,#afe787);color:#24472d}
++#explore{display:grid;grid-area:1/3;justify-items:center;align-content:center;font-size:12px;padding:1px;pointer-events:auto}
++#explore canvas{width:23px;height:23px}
++.vPlan{display:grid;grid-template-columns:36px minmax(0,1fr) auto;align-items:center;gap:10px;background:#fff1ca;padding:10px;border-radius:15px;border:2px solid #e8be80}
++.vPlan b{font-size:17px}
++#dialog .vPlan small{display:block;font-size:14px;line-height:1.35}
++.vPlan.made{background:#e8f6cc;border-color:#aac66a}
++.vPlan .mini{min-height:44px;white-space:nowrap}
++@media(max-width:380px){.vPlan{grid-template-columns:minmax(0,1fr) auto;gap:5px}.vPlan canvas{display:none}}
+diff --git a/dist/game/story.js b/dist/game/story.js
+index eae6c79..6908457 100644
+--- a/dist/game/story.js
++++ b/dist/game/story.js
+@@ -51,7 +51,7 @@ export const endingLines=[
+ ]
+ export {coats as animals} from './cats.js'
+ export const chapter=s=>days[s.day-1]
+-export const current=s=>s.finished?null:chapter(s).beats[s.step]
++export const current=s=>s.finished||s.frontier?null:chapter(s).beats[s.step]
+ export const ending=s=>s.choices.day9_kingdom_choice??2
+ export function place(s){
+  if(s.finished&&s.region)return s.region
+@@ -63,6 +63,16 @@ export function place(s){
+  return 'meadow'
+ }
+ export function friends(s){
++ if(s.frontier){
++  const group=['삼색이','까미']
++  if(s.built.includes('house'))group.push('모카')
++  if(s.built.includes('planter'))group.push('콩이')
++  if(s.projects?.bridge===3)group.push('할미')
++  if(s.built.includes('dock'))group.push('호박')
++  if(s.projects?.beacon===3)group.push('바람')
++  if(s.projects?.square===3)group.push('레오')
++  return group
++ }
+  const party=['삼색이']
+  if(s.day>1||s.step>=3)party.push('까미')
+  if(s.day>=4||s.day===3&&s.step>=3)party.push('모카')
+diff --git a/dist/game/trail.js b/dist/game/trail.js
+index e1f1ae3..d8e5c1a 100644
+--- a/dist/game/trail.js
++++ b/dist/game/trail.js
+@@ -18,7 +18,7 @@ export function beginRoute(s,to){
+  return true
+ }
+ export function restorePaths(a,s){
+- const allowed=k=>Object.hasOwn(sites,k)&&(k!=='castle'||a.day>=8)&&(k!=='stars'||a.day>=4)
++ const allowed=k=>Object.hasOwn(sites,k)&&(a.frontier||(k!=='castle'||a.day>=8)&&(k!=='stars'||a.day>=4))
+  if(allowed(s.here))a.here=s.here
+  const valid=Object.keys(sites).flatMap(k=>Object.keys(sites).filter(j=>j!==k).map(j=>pathKey(j,k)))
+  if(Array.isArray(s.paths))a.paths=[...new Set(s.paths.filter(k=>valid.includes(k)))]
+diff --git a/dist/game/world.js b/dist/game/world.js
+index 47f3a08..7ba3eb4 100644
+--- a/dist/game/world.js
++++ b/dist/game/world.js
+@@ -1,3 +1,4 @@
++import {fieldFrame,bank} from './field.js'
+ import {here,destination,siteArt,treeline,walkFrame} from './trail.js'
+ import {density} from '../new/edges.js'
+ import {evening} from './dusk.js'
+@@ -96,6 +97,7 @@ export class World{
+   if(this.paused&&!this.special)this.draw(0)
+  }
+  reset(){
++  this.lift=null;this.regrow=0
+   this.view?.reset();this.stop();this.angle=-.51;this.stride=0;this.idle=0;this.colony=new Colony();this.flip=true;this.x=this.w*(this.small?.67:.58);this.y=this.h*Math.min(.70,this.bottom);this.emoteEnd=0
+  }
+  releaseKey(code){
+@@ -170,7 +172,7 @@ export class World{
+    this.items=[];walkFrame(this,dt,landscape,heldSpeed);return
+   }
+   const site=here(s),away=site!==destination(s)
+-  const b=away?null:current(s),goal=this.destination(),scene=siteArt(site)
++  const b=away?null:current(s),goal=this.destination(),scene=s.frontier?site:siteArt(site)
+   this.decorateField(siteArt(site,s))
+   if(s.dusk)evening(c,w,h,1,t)
+   if(site==='woods')treeline(c,w,h)
+@@ -188,6 +190,7 @@ export class World{
+   }
+   const preview=this.hold?.order?{...s,layout:{...s.layout,[scene]:this.hold.order}}:s
+   const list=['woods','stars'].includes(site)?[]:furniture(preview,scene,w,h,f,this.floor*h)
++  if(s.frontier)bank(c,list)
+   const focus=away?'':iconFor(s),hasCat=Object.hasOwn(animals,focus)
+   const add=(name,x,y,size,props={})=>list.push({name,x,y,size,...props})
+   const blocks=list.slice()
+@@ -246,6 +249,10 @@ export class World{
+   const cast=b?.cast?.filter(x=>x!==focus&&x!=='삼색이'&&others.includes(x))||[]
+   if(s.day===9&&focus!=='레오')cast.unshift('레오')
+   const group=[...new Set([...cast,...others])]
++  if(s.frontier){
++   const local={meadow:['모카','콩이'],coast:['호박','바람'],woods:['할미'],stars:['바람'],castle:['레오']}[site]||[]
++   group.sort((a,b)=>Number(local.includes(b))-Number(local.includes(a)))
++  }
+   const guests=group.slice(0,this.small?2:s.finished?7:4)
+   this.colony.populate(guests,{w,top:this.floor*h,bottom:this.bottom*h,f:f*.91,small:this.small})
+   this.colony.tick(quiet?0:Math.min(.115,dt),[{x:this.x,y:this.y,size:f},...(b?[{...goal,size:f,block:true,radius:blocks.at(-1).radius}]:[]),...list])
+@@ -298,6 +305,7 @@ export class World{
+     }
+    }
+   }
++  if(s.frontier)fieldFrame(this,Boolean(dx||dy))
+   drawHeld(this,list)
+   if(happy)stamp(c,this.emoji,this.x,this.y-f*(quiet?1:1.25-(this.emoteEnd-this.time)*.18),f*.33)
+  }
+diff --git a/dist/game/yard-input.js b/dist/game/yard-input.js
+index 20ae6b6..3c2d083 100644
+--- a/dist/game/yard-input.js
++++ b/dist/game/yard-input.js
+@@ -1,3 +1,4 @@
++import {fieldSpots,reach} from './field.js'
+ import {gestures} from './gestures.js'
+ import {furnitureKey,rearrange} from './space.js'
+ import {here,roadTap} from './trail.js'
+@@ -17,6 +18,10 @@ export function bindYard(w){
+  function row(){return w.items.filter(o=>o.nest||o.built).sort((a,b)=>a.x-b.x)}
+  function tap(p,twice){
+   if(w.road){roadTap(w,p);return}
++  if(w.state().frontier){
++   const spot=fieldSpots(w).find(o=>Math.hypot(p.x-o.x,p.y-o.y+o.size*.42)<Math.max(25,o.size*.76))
++   if(spot){reach(w,spot);return}
++  }
+   const hit=downHit
+   if(hit?.goal)return w.button.click()
+   if(hit?.pet){
+diff --git a/dist/index.html b/dist/index.html
+index ef028ef..d1d2a5a 100644
+--- a/dist/index.html
++++ b/dist/index.html
+@@ -4,7 +4,7 @@
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+ <meta name="theme-color" content="#8ecef4">
+-<title>냥누리 · R19</title>
++<title>냥누리 · R21</title>
+ <link rel="preload" as="image" href="./art/wild.webp">
+ <link rel="stylesheet" href="./screen.css">
+ <link rel="stylesheet" href="./new/courtyard.css">
+@@ -17,13 +17,14 @@
+  <section id="welcome" aria-label="게임 시작">
+    <div id="wordmark">
+      <h1>냥누리</h1>
+-     <div class="ribbon"><i></i>R19<i></i></div>
++     <div class="ribbon"><i></i>R21<i></i></div>
+    </div>
+    <div id="startActions" inert>
+      <button class="startButton" id="startNew" aria-label="처음부터 시작"><canvas data-icon="paw" aria-hidden="true"></canvas><span>처음부터 시작</span></button>
+      <button class="startButton" id="loadGame" aria-label="이어하기" aria-describedby="saveLine" disabled><canvas data-icon="book" aria-hidden="true"></canvas><span>이어하기<small id="saveLine">저장 기록 없음</small></span></button>
+      <button class="startButton" id="film" aria-label="인트로 다시 보기"><canvas data-icon="paper" aria-hidden="true"></canvas><span>인트로 다시 보기</span></button>
+    </div>
++   <button id="frontier" class="panel titleCorner"><canvas data-icon="hammer" aria-hidden="true"></canvas><span>자유 개척</span></button>
+    <button id="extras" class="panel titleCorner"><canvas data-icon="gift" aria-hidden="true"></canvas>추억 극장</button>
+  </section>
+  <section id="prologue" aria-label="첫날 인트로" hidden>
+@@ -42,6 +43,7 @@
+  <button id="goal" aria-label="목표로 걷기"></button>
+  <div id="joystick" role="group" aria-label="이동 조이스틱 · 원하는 방향으로 밀기"><div id="knob"><canvas data-icon="paw" style="--sz:24px" width="32" height="32"></canvas></div></div>
+  <div class="actionDock" id="yardDock" role="group" aria-label="현재 행동">
++  <button id="explore" class="panel" hidden><canvas data-icon="sign" aria-hidden="true"></canvas><span>탐험</span></button>
+   <button id="taskTool" class="panel" hidden></button>
+   <button id="yardAction" class="green" aria-describedby="mission"></button>
+  </div>
+diff --git a/tests/browser/frontier.cjs b/tests/browser/frontier.cjs
+new file mode 100644
+index 0000000..56e63b6
+--- /dev/null
++++ b/tests/browser/frontier.cjs
+@@ -0,0 +1,81 @@
++const {chromium}=require('playwright'),assert=require('node:assert/strict')
++const web=process.env.GAME_URL, mobile=process.argv[2]!=='pc'
++;(async()=>{
++ const b=await chromium.launch({executablePath:process.env.CHROME||chromium.executablePath(),args:['--no-sandbox','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist'],...(web.startsWith('https')&&process.env.HTTPS_PROXY&&{proxy:{server:process.env.HTTPS_PROXY}})})
++ const p=await b.newPage({viewport:mobile?{width:366,height:662}:{width:1140,height:730},isMobile:mobile,hasTouch:mobile,ignoreHTTPSErrors:true})
++ const touch=await p.context().newCDPSession(p), errors=[]
++ p.on('pageerror',e=>{if(errors.length<3)console.error(e);errors.push(e.message)})
++ const shot=id=>process.env.SHOTS?p.screenshot({path:process.env.SHOTS+'/'+(mobile?'mob':'pc')+id+'.jpg'}):Promise.resolve()
++ const click=async sel=>{console.log(sel);await p.locator(sel)[mobile?'tap':'click']({timeout:5000});await p.waitForTimeout(340)}
++ const read=()=>p.evaluate(()=>JSON.parse(localStorage.getItem('meownuri:frontier:1')))
++ const story=()=>p.evaluate(()=>localStorage.getItem('meownuri:sol:17:game:1'))
++ const finger=(type,x,y)=>touch.send('Input.dispatchTouchEvent',{type:'touch'+type,touchPoints:type==='End'?[]:[{x,y,id:4}]})
++ try{
++ await p.goto(web,{timeout:65000});await p.waitForSelector('#startActions:not([inert])')
++ assert.equal(await p.title(),'냥누리 · R21')
++ if(process.argv[2]==='copy'){
++ // Isolated synthetic ending to exercise both choices without a ten-day replay.
++ for(const inherit of [true,false]){
++ await p.evaluate(async()=>{
++  const m=await import('./game/model.js'),{days,choiceBeats}=await import('./game/story.js')
++  const s={...m.initial(),day:10,step:days.at(-1).beats.length-1,finished:true,choices:Object.fromEntries(choiceBeats.map(b=>[b.choiceKey,0])),built:['house','workshop','dock','planter'],projects:{bridge:3,beacon:3,square:3}}
++  s.bag.fish=35
++  localStorage.removeItem('meownuri:frontier:1')
++  m.persist(localStorage,s)
++ })
++ await p.reload();const before=await story()
++ await click('#frontier');await click(inherit?'#inherit':'#emptyVillage')
++ assert.equal((await read()).bag.fish,inherit?35:2)
++ await click('#explore')
++ assert.equal(await p.locator('#walkstars').count(),+inherit)
++ assert.equal(await p.locator('#walkcastle').count(),+inherit)
++ await click('#close')
++ await click('#mission');assert.equal(await p.locator('[data-pal]').count(),inherit?8:2)
++ await click('#close')
++ await click('#profile');await click('#returnHome')
++ assert.equal(await story(),before)
++ }
++ assert.deepEqual(errors,[]);console.log('PASS both end choices');return
++ }
++ if(!mobile){
++ await p.evaluate(async()=>{const m=await import('./game/model.js');m.persist(localStorage,m.initial())});await p.reload()
++ }
++ const prev=await story()
++ await shot('title');await click('#frontier');await p.waitForTimeout(700);await shot('open')
++ assert.equal((await read()).harvests,0)
++ for(let i=1;i<=3;i++){
++ if(i===1&&mobile)await p.touchscreen.tap(66,464)
++ else await click('#yardAction')
++ await p.waitForFunction(n=>JSON.parse(localStorage.getItem('meownuri:frontier:1')).harvests===n,i,{timeout:15000})
++ console.log(i,(await read()).bag);await p.waitForTimeout(1850)
++ }
++ await click('#taskTool');await shot('plans');await click('[data-plan=house]')
++ await click('[data-dye=mint]');await click('[data-side="1"]')
++ const r=await p.locator('.benchScene').boundingBox(),x=r.x+r.width*.55
++ if(mobile){
++ await finger('Start',x,r.y+15)
++ for(let i=1;i<=9;i++)await finger('Move',x,r.y+15+(r.height-24)*i/9)
++ await finger('End')
++ }else{await p.mouse.move(x,r.y+15);await p.mouse.down();await p.mouse.move(x,r.y+r.height-9,{steps:9});await p.mouse.up()}
++ await click('#toYard');await shot('home')
++ assert.equal((await read()).finishes.house.dye,'mint')
++ await click('#taskTool');await click('[data-plan=bridge]')
++ for(let i=0;i<4;i++)await click('#placePart')
++ await click('#explore');await click('#walkcoast')
++ if(mobile){
++ const a=await p.locator('#joystick').boundingBox(),x=a.x+a.width/2,y=a.y+a.height/2
++ await finger('Start',x,y);await finger('Move',x+39,y)
++ }else await p.keyboard.down('ArrowRight')
++ await p.waitForFunction(()=>JSON.parse(localStorage.getItem('meownuri:frontier:1')).here==='coast',null,{timeout:35000})
++ if(mobile)await finger('End');else await p.keyboard.up('ArrowRight')
++ await p.reload();await click('#frontier');await shot('coast')
++ const end=await read()
++ assert.equal(end.here,'coast');assert.equal(end.projects.bridge,3);assert.equal(end.finishes.house.dye,'mint')
++ assert.equal(await story(),prev)
++ await click('#profile');await click('#returnHome')
++ await p.waitForSelector('#startActions:not([inert])')
++ assert.equal(await story(),prev);assert.deepEqual(errors,[])
++ console.log('PASS',web,mobile?'mobile':'desktop')
++ }catch(e){await shot('fail');console.log((await p.locator('body').innerText()).slice(-450));throw e}
++ finally{await b.close()}
++})().catch(e=>{console.error(e);process.exitCode=1})
+diff --git a/tests/frontier-r21.test.mjs b/tests/frontier-r21.test.mjs
+new file mode 100644
+index 0000000..59b08ca
+--- /dev/null
++++ b/tests/frontier-r21.test.mjs
+@@ -0,0 +1,69 @@
++import {test} from 'node:test'
++import assert from 'node:assert/strict'
++import {freshVillage,packVillage,readVillage,frontierKey,pick,frontierSites,countBuilt,hint} from '../dist/game/frontier.js'
++import {initial,craft,key,care} from '../dist/game/model.js'
++import {friends,current} from '../dist/game/story.js'
++import {placePart,chapterArt} from '../dist/game/settlement.js'
++import {beginRoute,finishRoute} from '../dist/game/trail.js'
++const village=()=>freshVillage(initial())
++const reload=s=>readVillage(JSON.parse(JSON.stringify(packVillage(s))))
++const make=(s,k)=>craft(s,k,{dye:'mint',side:1})
++const project=(s,k)=>{for(let i=0;i<3;i++)assert.equal(placePart(s,k,i),true)}
++test('Free mode starts on undeveloped land, separate from the campaign',()=>{
++ const s=village()
++ assert.notEqual(frontierKey,key)
++ assert.equal(current(s),null);assert.equal(countBuilt(s),0)
++ assert.deepEqual(friends(s),['삼색이','까미'])
++ assert.equal(chapterArt('meadow',s),'wild')
++ assert.equal(make(s,'house'),false)
++ assert.throws(()=>readVillage(initial()))
++ assert.throws(()=>readVillage({...packVillage(s),bag:{}}))
++ assert.throws(()=>readVillage({...packVillage(s),here:'stars'}))
++ assert.throws(()=>readVillage({...packVillage(s),projects:{beacon:3}}))
++})
++test('A picked spot stays empty across reload, then renews after three separate pickups',()=>{
++ let s=village()
++ assert.equal(pick(s,'meadow',0).n,6)
++ s=reload(s)
++ assert.equal(pick(s,'meadow',0),undefined)
++ assert.equal(pick(s,'woods',1),undefined)
++ assert.equal(pick(s,'meadow',1).n,4)
++ assert.equal(pick(s,'meadow',2).refresh,true)
++ assert.match(hint(s),/모카/)
++ assert.ok(make(s,'house'));assert.equal(make(s,'house'),false)
++ s=reload(s)
++ assert.equal(s.harvests,3);assert.equal(s.bag.wood,0);assert.equal(s.bag.fiber,0)
++ assert.ok(friends(s).includes('모카'));assert.ok(care(s,'모카',true))
++ assert.equal(reload(s).bond['모카'],2)
++ assert.equal(pick(s,'meadow',0).n,6)
++})
++test('Unlock all seven projects with gathered materials, restore roads, guests and destinations',()=>{
++ let s=village()
++ const walk=site=>{
++  assert.ok(frontierSites(s).includes(site))
++  assert.ok(beginRoute(s,site));s.walk.x=.47;s=reload(s)
++  assert.equal(s.walk.x,.47);assert.equal(pick(s,s.here,0),undefined)
++  s.walk.x=1;assert.ok(finishRoute(s));s=reload(s);assert.equal(s.here,site)
++ }
++ const gather=()=>{for(let i=0;i<3;i++)assert.ok(pick(s,s.here,i))}
++ assert.equal(placePart(s,'square',0),false);assert.equal(placePart(s,'beacon',0),false)
++ gather();assert.ok(make(s,'house'));gather();gather();assert.ok(make(s,'planter'))
++ project(s,'bridge');walk('coast');gather();gather();gather()
++ assert.ok(make(s,'dock'));project(s,'beacon')
++ walk('stars');gather();walk('woods');gather();walk('meadow')
++ assert.ok(make(s,'workshop'));assert.equal(pick(s,'meadow',0).n,12)
++ project(s,'square');walk('castle')
++ assert.equal(countBuilt(s),7);assert.equal(frontierSites(s).length,5)
++ assert.equal(friends(s).length,8);assert.equal(s.paths.length,5)
++})
++test('An inherited village is a copy, with no active story decisions, date or checkpoints',()=>{
++ const story=initial()
++ assert.throws(()=>freshVillage(story,true))
++ Object.assign(story,{finished:true,day:10,choices:{plan:1},built:['house'],layout:{meadow:['house','open']},bag:{...story.bag,fish:7}})
++ const raw=JSON.stringify(story),s=freshVillage(story,true)
++ s.layout.meadow.reverse();s.bag.fish--;s.built.push('planter')
++ assert.equal(JSON.stringify(story),raw)
++ assert.deepEqual(reload(s).layout.meadow,['open','house'])
++ const snapshot=packVillage(s)
++ for(const k of ['day','choices','take','finished'])assert.equal(k in snapshot,false)
++})
