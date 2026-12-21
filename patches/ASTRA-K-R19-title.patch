@@ -1,0 +1,31 @@
+diff --git a/dist/index.html b/dist/index.html
+index 356b200..1ebc475 100644
+--- a/dist/index.html
++++ b/dist/index.html
+@@ -17,7 +17,7 @@
+  <section id="welcome" aria-label="게임 시작">
+    <div id="wordmark">
+      <h1>냥누리</h1>
+-     <div class="ribbon"><i></i>ASTRA K<i></i></div>
++     <div class="ribbon"><i></i>ASTRA K · R19<i></i></div>
+    </div>
+    <div id="startActions" inert>
+      <button class="startButton" id="startNew" aria-label="처음부터 시작"><canvas data-icon="paw" aria-hidden="true"></canvas><span>처음부터 시작</span></button>
+diff --git a/tests/title-version.test.mjs b/tests/title-version.test.mjs
+new file mode 100644
+index 0000000..c9571ab
+--- /dev/null
++++ b/tests/title-version.test.mjs
+@@ -0,0 +1,12 @@
++import {test} from 'node:test'
++import assert from 'node:assert/strict'
++import {readFileSync} from 'node:fs'
++
++test('The opening ribbon shows the model and the same build as settings',()=>{
++ const title=readFileSync(new URL('../dist/index.html',import.meta.url),'utf8')
++ const app=readFileSync(new URL('../dist/game/app.js',import.meta.url),'utf8')
++ const version=app.match(/아스트라 K · (R[\d.]+)/)?.[1]
++ assert.ok(version)
++ const text=title.match(/<div class="ribbon">(.+?)<\/div>/)?.[1].replace(/<[^>]+>/g,'')
++ assert.equal(text,'ASTRA K · '+version)
++})
