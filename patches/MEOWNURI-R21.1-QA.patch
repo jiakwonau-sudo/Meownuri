@@ -1,0 +1,660 @@
+diff --git a/README.md b/README.md
+index 4fc61ab..339e79b 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,6 @@
+-# 냥누리 · R21 자유 개척
++# 냥누리 · R21.1 자유 개척
+ 
+-2026년 12월 22일 · [공개 QA 게임](https://meownuri.vercel.app/) · [R21 검증 기록](docs/MEOWNURI_R21_QA.md)
++2026년 12월 22일 · [공개 QA 게임](https://meownuri.vercel.app/) · [이전 R21 검증 기록](docs/MEOWNURI_R21_QA.md)
+ 
+ 첫 화면 오른쪽 위에서 **자유 개척**을 누르세요. 한 번 저장하면 같은 자리에 **개척 이어하기**가 표시됩니다. 들판의 세 묶음을 직접 누르거나 핸들로 걸어가 나무 12개와 풀잎 4개를 모으세요. 건설판에서 작은 고양이집을 고르고 색과 방향을 정한 뒤 아래로 당기면 모카가 찾아옵니다. 상단 상황판으로 이웃과 앨범을 확인하세요.
+ 
+@@ -75,3 +75,27 @@ node tests/browser/frontier.cjs mobile
+ node tests/browser/frontier.cjs pc
+ node tests/browser/frontier.cjs copy
+ ```
++
++
++### R21.1 연속 검수
++
++브라우저 테스트는 Playwright와 Chromium을 사용합니다. 위의 정적 서버를 실행하고 GAME_URL, CHROME, SHOTS를 설정하세요. 저장 기록 없는 새 브라우저를 매번 실행합니다. 브라우저 배율과 시간은 변경하지 않습니다.
++
++```sh
++export GAME_URL=http://127.0.0.1:8080/
++export CHROME=/usr/bin/chromium
++mkdir -p captures
++for device in mobile desktop link; do
++  SHOTS=captures/$device node tests/browser/journey.cjs $device > captures/$device.log || exit 1
++  python3 tests/browser/audit-journey.py captures/$device.log || exit 1
++done
++for device in mobile pc; do
++  mkdir -p captures/yard-$device
++  SHOTS=captures/yard-$device node tests/browser/frontier-all.cjs $device || exit 1
++done
++SHOTS=captures node tests/browser/sizes.cjs
++OTHER_URL=http://localhost:8080/ node tests/browser/transfer.cjs
++npm test
++```
++
++본편 세 경로는 왕국, 마을, 두 누리를 잇는 길 순입니다. 도중에 게임 진행을 바꾸지 않고 플레이 종료 후 일지와 이어하기를 검사합니다. transfer.cjs는 서로 다른 두 출처에서 내보내기와 가져오기를 검사합니다. cases.cjs는 별도 검사이며 지정된 장면의 저장 상태를 설정합니다. 여기서만 배속 전환과 해제를 시험합니다. 검수 문서와 증거 묶음은 마스터의 13_QA_CI 탭에서 찾을 수 있습니다.
+diff --git a/dist/game/app.js b/dist/game/app.js
+index 986e762..d13efdf 100644
+--- a/dist/game/app.js
++++ b/dist/game/app.js
+@@ -161,7 +161,7 @@ function openVillage(){
+ }
+ function villageHud(){
+  const k=s.here
+- $('#mission small').textContent=sites[k]+' · '+countBuilt(s)+'/7'
++ $('#mission small').textContent=sites[k]+' · '+countBuilt(s)+'/'+builds.length
+  $('#mission span span').textContent=hint(s)
+  $('#goal').hidden=true
+  $('#taskTool').hidden=false
+@@ -178,7 +178,7 @@ function forage(){
+ }
+ function villageBuild(){
+  const notes={house:'모카가 이사 와요',planter:'나비를 따라 콩이가 와요',bridge:'할미가 다리를 건너와요',dock:'호박이 와요 · 낚시 보상 증가',workshop:'채집량 두 배',beacon:'바람이 와요 · 별고래 밤바다 개방',square:'레오가 와요 · 구름 성문 개방'}
+- const root=panel('개척 건설판 · '+countBuilt(s)+' / 7',items(s.bag)+
++ const root=panel('개척 건설판 · '+countBuilt(s)+' / '+builds.length,items(s.bag)+
+  builds.map(k=>{
+   const done=complete(s,k),civic=projects[k],site=buildAt(k),short=missing(s,k)
+   const need=civic&&!available(s,k)?(k==='beacon'?'먼저 부두를 지어요':'다리와 집, 공방이 필요해요'):''
+@@ -195,14 +195,21 @@ function villageBuild(){
+   const needs=Object.keys(BLUEPRINTS[k].cost).filter(id=>s.bag[id]<BLUEPRINTS[k].cost[id])
+   const where=frontierSites(s).filter(site=>bundles[site].some(([id])=>needs.includes(id)))
+   panel(buildTitle(k),'<p>더 필요한 재료 · '+missing(s,k).join(', ')+'</p>'+where.map(site=>action('seek'+site,(site===s.here?'여기서 줍기':'걷기')+' · '+sites[site]+' ('+bundles[site].filter(([id])=>needs.includes(id)).map(([id])=>resources[id]).join(', ')+')',site===s.here)).join(''))
+-  for(const site of where)$('#seek'+site).onclick=()=>{if(site===s.here){close();toast('반짝이는 재료를 눌러요')}else depart(site)}
++  for(const site of where)$('#seek'+site).onclick=()=>{
++   if(site!==s.here)return depart(site)
++   close()
++   const spots=fieldSpots(world)
++   const spot=spots.find(p=>needs.includes(p.k))
++   if(spot)return reach(world,spot)
++   toast(spots.length?'남은 재료를 주우면 다시 돋아나요':'잠시 뒤 새 재료가 돋아나요')
++  }
+  }
+  $('#vBag').onclick=bag
+ }
+ function villageLog(){
+  const group=friends(s)
+- const root=panel('자유 개척 · 내 마을', '<div class="card"><strong>'+sites[s.here]+' · 건설 '+countBuilt(s)+'/7</strong><p>채집 '+s.harvests+'번 · 다진 길 '+(s.paths?.length||0)+'개</p><small>완성한 집이나 방석을 끌어 자리를 바꿔 보세요. 가방의 생선을 친구에게 끌어 줄 수도 있어요.</small></div>'+
+- '<div class="profileGrid">'+group.map(n=>'<button class="action" data-pal="'+n+'">'+icon(n,36)+n+' ♥ '+s.bond[n]+'</button>').join('')+'</div>'+action('albumFree','여행 앨범')+action('plansFree','건설판 열기',true))
++ const root=panel('자유 개척 · 내 마을', '<div class="card"><strong>'+sites[s.here]+' · 건설 '+countBuilt(s)+'/'+builds.length+'</strong><p>채집 '+s.harvests+'번 · 다진 길 '+(s.paths?.length||0)+'개</p><small>완성한 집이나 방석을 끌어 자리를 바꿔 보세요. 가방의 생선을 친구에게 끌어 줄 수도 있어요.</small></div>'+
++ '<div class="profileGrid">'+group.map(n=>'<button class="action" data-pal="'+n+'">'+icon(n,36)+n+' ♥ '+s.bond[n]+'</button>').join('')+'</div>'+action('albumFree','여행 앨범')+action('plansFree',s.walk?'걸을 길 확인':'건설판 열기',true))
+  for(const b of root.querySelectorAll('[data-pal]'))b.onclick=()=>{if(!s.walk)petPanel(b.dataset.pal);else toast('도착한 뒤 만나요')}
+  $('#albumFree').onclick=()=>album(s,panel)
+  $('#plansFree').onclick=s.walk?travel:villageBuild
+@@ -679,7 +686,7 @@ function travel(){
+   return
+  }
+  const list=s.frontier?frontierSites(s):Object.keys(sites).filter(k=>(k!=='castle'||s.day>=8)&&(k!=='stars'||s.day>=4))
+- panel('걸어서 탐험', '<strong>지금 있는 곳 · '+sites[here(s)]+'</strong><small>다진 길 '+(s.paths?.length||0)+'개 · 건물 '+s.built.length+'개</small>'+
++ panel('걸어서 탐험', '<strong>지금 있는 곳 · '+sites[here(s)]+'</strong><small>다진 길 '+(s.paths?.length||0)+'개 · '+(s.frontier?'건설 '+countBuilt(s)+'/'+builds.length:'건물 '+s.built.length+'개')+'</small>'+
+  list.filter(k=>k!==here(s)).map(k=>action('walk'+k,sites[k]+'까지 걷기',k===destination(s))).join('')+
+  (s.frontier?'<small>'+(!list.includes('stars')?'등대 → 별고래 밤바다　':'')+(!list.includes('castle')?'마을 확장 → 구름 성문':'')+'</small>':'')+
+  (here(s)==='woods'&&!tracking(s)&&s.day!==2&&s.day!==3&&s.day!==6?action('picnic','김밥나무 그늘에서 쉬기'):''))
+@@ -724,7 +731,7 @@ function settings(){
+  <a class="action" href="./classic/index.html">클래식 열기 · 3D 지원</a>
+  <small>클래식의 이야기와 꾸미기 기록은 별도로 저장돼요.</small>
+  <small>골골송 · <a href="https://commons.wikimedia.org/wiki/File:Whiskers%27_purr.ogg" rel="noopener" target="_blank">Whiskers’ purr</a> · Adam Cuerden · Public domain</small>
+- <small class="center muted">MEOWNURI · R21</small>`)
++ <small class="center muted">MEOWNURI · R21.1</small>`)
+  $('#motion').onclick=()=>{s.quiet=!s.quiet;save();settings()}
+  $('#sound').onclick=()=>{toggleAudio();settings()}
+  $('#export').onclick=backup;$('#load').onclick=()=>$('#import').click()
+diff --git a/dist/game/field.js b/dist/game/field.js
+index d7c5797..7ce0588 100644
+--- a/dist/game/field.js
++++ b/dist/game/field.js
+@@ -31,7 +31,7 @@ export function reach(w,spot){
+  w.onWalk?.(true)
+  w.walk(spot.x,spot.y,()=>harvest(w,spot))
+ }
+-export function fieldFrame(w,manual){
++export function drawSpots(w,manual){
+  const c=w.c,s=w.state(),t=w.time,spots=fieldSpots(w)
+  if(manual&&!w.lift)harvest(w,spots.find(p=>Math.hypot(p.x-w.x,(p.y-w.y)*1.4)<w.size*.39))
+  for(const p of spots){
+@@ -39,14 +39,19 @@ export function fieldFrame(w,manual){
+   const j=s.quiet?0:Math.sin(t*3+p.i*2)
+   c.save();c.translate(p.x,p.y)
+   c.fillStyle='#ffed9377';c.strokeStyle='#fff6cd';c.lineWidth=2.5;c.beginPath()
+-  c.ellipse(0,0,p.size*.58,p.size*.24,0,0,Math.PI*2);c.fill();c.stroke()
++  c.ellipse(0,0,p.size*.64,p.size*.24,0,0,Math.PI*2);c.fill();c.stroke()
+   stamp(c,p.k,0,-2-2*j,p.size)
+   c.fillStyle='white';c.font='bold '+Math.round(p.size*.43)+'px sans-serif';c.fillText('✦',p.size*.34,-p.size*.69+j*3);c.restore()
+  }
++}
++// Ground supplies are behind the actors. Only the object in the cat's paws
++// is drawn in front. Keep it below the eyes as it approaches the muzzle.
++export function drawLift(w){
++ const c=w.c,t=w.time
+  const a=w.lift
+  if(a){
+   const v=Math.min(1,(t-a.start)/1.1),q=1-(1-v)**2
+-  const x=a.x+(w.x-a.x)*q,y=a.y+(w.y-w.size*1.06-a.y)*q
++  const x=a.x+(w.x-a.x)*q,y=a.y+(w.y-w.size*.42-a.y)*q
+   c.save();c.globalAlpha=Math.min(1,(1-v)*4)
+   stamp(c,a.k,x,y,a.size*(1+.28*Math.sin(Math.PI*v)))
+   c.restore()
+diff --git a/dist/game/frontier.js b/dist/game/frontier.js
+index a652136..e724272 100644
+--- a/dist/game/frontier.js
++++ b/dist/game/frontier.js
+@@ -40,12 +40,16 @@ export function readVillage(v){
+  const base=initial()
+  for(const k of carry)if(v[k]!==undefined)base[k]=v[k]
+  const s={...parseState(base),frontier:true,plots:{},harvests:Number.isSafeInteger(v.harvests)&&v.harvests>0?v.harvests:0}
++ // The order a player built two items on the same side determines their positions.
++ // Keep that order across reloads while using only keys accepted by the parser.
++ const allowed=new Set(s.built)
++ s.built=[...new Set(v.built.filter(k=>allowed.has(k)))]
+  restorePaths(s,v)
+  if(['beacon','square'].some(k=>s.projects?.[k]&&!available(s,k)))throw Error('건설 순서를 확인해 주세요.')
+  if(!frontierSites(s).includes(s.here)||s.walk&&!frontierSites(s).includes(s.walk.to))throw Error('열리지 않은 길이에요.')
+  for(const site in sites){
+   const n=v.plots?.[site]
+-  if(Number.isInteger(n)&&n>0&&n<7)s.plots[site]=n
++  if(Number.isInteger(n)&&n>=0&&n<7)s.plots[site]=n
+  }
+  return s
+ }
+@@ -71,11 +75,21 @@ export function hint(s){
+   return short.length?short.join(' · ')+' 더 모으기':'모카의 집을 지어요'
+  }
+  const k=builds.find(k=>!complete(s,k)&&buildAt(k)===site&&(!projects[k]||available(s,k))&&!missing(s,k).length)
+- if(k)return buildTitle(k)+' 짓기'
+- if(site==='coast')return complete(s,'dock')?'부두에서 낚시하기':'부두 재료를 모아요'
++ if(k)return k==='square'?'벚꽃 마을 넓히기':buildTitle(k)+' 짓기'
++ if(site==='coast'&&!complete(s,'dock'))return '부두용 '+missing(s,'dock').join(' · ')+' 더 줍기'
++ if(complete(s,'dock')&&!complete(s,'workshop')){
++  const need=BLUEPRINTS.workshop.cost
++  const short=Object.keys(need).filter(k=>s.bag[k]<need[k])
++  if(!short.length)return '들판에서 공방을 지어요'
++  const id=short.find(k=>bundles[site].some(([kind])=>kind===k))||short[0]
++  const dest=bundles[site].some(([kind])=>kind===id)?'':id==='wood'?'들판에서 ':'해변에서 '
++  return dest+'공방용 '+resources[id]+' '+(need[id]-s.bag[id])+' 더 줍기'
++ }
++ if(site==='coast')return '부두에서 낚시하기'
+  if(site==='woods')return '김밥나무를 찾아봐요'
+  if(!complete(s,'dock'))return '조개 해변으로 걸어요'
+- if(!complete(s,'workshop'))return '공방 재료를 모아요'
++ if(!complete(s,'planter'))return site==='meadow'?'꽃화분 재료 모으기':'들판에서 꽃화분 짓기'
+  if(!complete(s,'beacon'))return '해변에 등대를 세워요'
++ if(!complete(s,'square'))return '들판에서 마을을 넓혀요'
+  return '친구들과 자유롭게 놀아요'
+ }
+diff --git a/dist/game/sprites.js b/dist/game/sprites.js
+index 24d1945..82accd0 100644
+--- a/dist/game/sprites.js
++++ b/dist/game/sprites.js
+@@ -144,7 +144,15 @@ export function sprite(kind,pose=0,custom=null){
+   }
+   rect(1,14,30,3,low);r(2,14,28,1,hi)
+   rect(11,18,10,11,bark);oval(12,18,8,8,ink);r(12,21,8,7,ink);both(()=>rect(6,19,4,6,lemon,bark));paw(13,8,white)
+-  if(kind==='workshop')r(2,14,28,3,blue)
++  if(kind==='workshop'){
++   // Long chimney, blue awning and crossed wood / steel on the lintel.
++   rect(22,1,5,9,bark);rect(21,0,7,3,steel)
++   rect(1,13,30,4,blue)
++   for(let x=3;x<30;x+=6)r(x,14,3,2,sky)
++   rect(9,6,14,9,bark)
++   for(let j=0;j<6;j++)r(12+j,12-j,2,2,lemon)
++   for(let j=0;j<4;j++)r(15+j,7+j,3,2,steel)
++  }
+   break
+  }
+  default:throw Error('Unknown sprite '+kind)
+diff --git a/dist/game/world.js b/dist/game/world.js
+index 7ba3eb4..1cb0ea9 100644
+--- a/dist/game/world.js
++++ b/dist/game/world.js
+@@ -1,4 +1,4 @@
+-import {fieldFrame,bank} from './field.js'
++import {drawSpots,drawLift,fieldSpots,bank} from './field.js'
+ import {here,destination,siteArt,treeline,walkFrame} from './trail.js'
+ import {density} from '../new/edges.js'
+ import {evening} from './dusk.js'
+@@ -255,7 +255,8 @@ export class World{
+   }
+   const guests=group.slice(0,this.small?2:s.finished?7:4)
+   this.colony.populate(guests,{w,top:this.floor*h,bottom:this.bottom*h,f:f*.91,small:this.small})
+-  this.colony.tick(quiet?0:Math.min(.115,dt),[{x:this.x,y:this.y,size:f},...(b?[{...goal,size:f,block:true,radius:blocks.at(-1).radius}]:[]),...list])
++  const supplies=s.frontier?fieldSpots(this):[]
++  this.colony.tick(quiet?0:Math.min(.115,dt),[{x:this.x,y:this.y,size:f},...supplies,...(b?[{...goal,size:f,block:true,radius:blocks.at(-1).radius}]:[]),...list])
+   const pair=this.colony.pair
+   if(!(s.day===6&&s.step<4)&&b?.id!=='empty'&&pair&&pair[0].action&&pair[0].t>=.95&&this.lastGreeting!==pair){
+    this.lastGreeting=pair;fx('purr')
+@@ -270,6 +271,7 @@ export class World{
+   const looking=this.flip?-1:1
+   this.angle+=((moving?1.15:.51)*looking-this.angle)*(1-Math.exp(-dt*6.5))
+   add('삼색이',this.x,this.y,f,{pet:true})
++  if(s.frontier)drawSpots(this,Boolean(dx||dy))
+   this.items=list.sort((a,b)=>a.y-b.y)
+   for(let it of list){
+    if((it.nest||it.built)&&!it.roof){
+@@ -305,7 +307,7 @@ export class World{
+     }
+    }
+   }
+-  if(s.frontier)fieldFrame(this,Boolean(dx||dy))
++  if(s.frontier)drawLift(this)
+   drawHeld(this,list)
+   if(happy)stamp(c,this.emoji,this.x,this.y-f*(quiet?1:1.25-(this.emoteEnd-this.time)*.18),f*.33)
+  }
+diff --git a/dist/index.html b/dist/index.html
+index d1d2a5a..5563933 100644
+--- a/dist/index.html
++++ b/dist/index.html
+@@ -4,7 +4,7 @@
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+ <meta name="theme-color" content="#8ecef4">
+-<title>냥누리 · R21</title>
++<title>냥누리 · R21.1</title>
+ <link rel="preload" as="image" href="./art/wild.webp">
+ <link rel="stylesheet" href="./screen.css">
+ <link rel="stylesheet" href="./new/courtyard.css">
+@@ -17,7 +17,7 @@
+  <section id="welcome" aria-label="게임 시작">
+    <div id="wordmark">
+      <h1>냥누리</h1>
+-     <div class="ribbon"><i></i>R21<i></i></div>
++     <div class="ribbon"><i></i>R21.1<i></i></div>
+    </div>
+    <div id="startActions" inert>
+      <button class="startButton" id="startNew" aria-label="처음부터 시작"><canvas data-icon="paw" aria-hidden="true"></canvas><span>처음부터 시작</span></button>
+diff --git a/tests/browser/audit-journey.py b/tests/browser/audit-journey.py
+new file mode 100644
+index 0000000..3e062fa
+--- /dev/null
++++ b/tests/browser/audit-journey.py
+@@ -0,0 +1,31 @@
++"""Check a journey.cjs log, including UI sequences without a board number."""
++import re,sys,collections,json,subprocess,pathlib
++root=pathlib.Path(__file__).resolve().parents[2]
++days=json.loads(subprocess.check_output(['node','--input-type=module','-e',"import {days} from './dist/game/story.js';console.log(JSON.stringify(days))"],cwd=root))
++labels={(d['num'],i):b['label'] for d in days for i,b in enumerate(d['beats'],1)}
++for path in sys.argv[1:]:
++    text=pathlib.Path(path).read_text()
++    assert not re.search(r'INPUT #(finishTake|homeSkip|skipIntro)\b',text)
++    assert not re.search(r'^\S+ (ERROR|HTTP) ',text,re.M)
++    assert 'COMPLETE' in text and 'RESUMED' in text
++    assert len(re.findall(r'JOURNAL .*이야기 48 / 48',text))>=2
++    seen={}; taps=collections.defaultdict(list)
++    outside={(1,2):'첫 조각 물어 오기',(1,3):'새 친구가 나타났어요',(2,2):'곰 발자국 0 / 3',(3,4):'내일은 어떻게 할까요'}
++    current=None
++    for line in text.splitlines():
++        ui=re.match(r'([\d.]+) UI (\d+) (.*)',line)
++        if ui:
++            sec,no,s=ui.groups()
++            mark=re.search(r'(\d+)일차\s+(\d+) / (\d+)',s)
++            key=tuple(map(int,mark.groups()[:2])) if mark else next((k for k,m in outside.items() if m in s),None)
++            if key and key not in seen:
++                current=key
++                seen[key]=(sec,no,s.split(' profile=')[0].split(' back=')[0].split(' homeLeave=')[0][:85])
++        m=re.match(r'[\d.]+ INPUT (.*)',line)
++        if current and m:taps[current].append(m[1])
++    print(path,len(seen),[k for k in labels if k not in seen])
++    assert list(seen)==list(labels),[k for k in labels if k not in seen]
++    output=['일차-미션\t시작(초)\t화면번호\t기준 목표\t관찰된 시작 화면\t입력 순서']
++    for (d,i),(s,n,msg) in seen.items():
++        output.append(f'{d}-{i}\t{s}\t{n}\t{labels[d,i]}\t{msg}\t'+' → '.join(taps[d,i]))
++    pathlib.Path(path).with_suffix('.tsv').write_text('\n'.join(output)+'\n')
+diff --git a/tests/browser/frontier-all.cjs b/tests/browser/frontier-all.cjs
+new file mode 100644
+index 0000000..3dddfaf
+--- /dev/null
++++ b/tests/browser/frontier-all.cjs
+@@ -0,0 +1,107 @@
++/* Fresh saves only. Inputs use real browser events. Storage is read for assertions. */
++const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs')
++const web=process.env.GAME_URL, mobile=process.argv[2]!=='pc'
++const viewport=mobile?{width:366,height:662}:{width:1100,height:720}
++const start=Date.now(),log=(...v)=>console.log(((Date.now()-start)/1000).toFixed(1),...v)
++;(async()=>{
++ const b=await chromium.launch({executablePath:process.env.CHROME||chromium.executablePath(),args:['--no-sandbox','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist'],...(web.startsWith('https')&&process.env.HTTPS_PROXY&&{proxy:{server:process.env.HTTPS_PROXY}})})
++ const p=await b.newPage({viewport,isMobile:mobile,hasTouch:mobile,ignoreHTTPSErrors:true})
++ const touch=await p.context().newCDPSession(p),errors=[]
++ p.on('pageerror',e=>{log('ERROR',e.message);errors.push(e.message)})
++ p.on('response',r=>{if(r.status()>=400)errors.push(r.status()+' '+r.url())})
++ const shot=async id=>{if(process.env.SHOTS)await p.screenshot({path:process.env.SHOTS+'/'+id+'.jpg',timeout:6000,quality:82})}
++ const wait=ms=>p.waitForTimeout(ms)
++ const click=async sel=>{log(sel);await p.locator(sel)[mobile?'tap':'click']({timeout:12000});await wait(415)}
++ const read=()=>p.evaluate(()=>JSON.parse(localStorage.getItem('meownuri:frontier:1')))
++ const story=()=>p.evaluate(()=>localStorage.getItem('meownuri:sol:17:game:1'))
++ const finger=(type,x,y)=>touch.send('Input.dispatchTouchEvent',{type:'touch'+type,touchPoints:type==='End'?[]:[{x,y,id:4}]})
++ const drag=async (x,y,x2,y2)=>{
++  if(mobile){
++   await finger('Start',x,y)
++   for(let i=1;i<=9;i++)await finger('Move',x+(x2-x)*i/9,y+(y2-y)*i/9)
++   await finger('End')
++  }else{await p.mouse.move(x,y);await p.mouse.down();await p.mouse.move(x2,y2,{steps:9});await p.mouse.up()}
++ }
++ async function collect(times){
++  for(let i=0;i<times;i++){
++   const n=(await read()).harvests
++   if(!n&&mobile)await p.touchscreen.tap(66,464)
++   else if(['coast','woods'].includes((await read()).here)){await click('#stock');await click('#forest')}
++   else await click('#yardAction')
++   await p.waitForFunction(v=>JSON.parse(localStorage.getItem('meownuri:frontier:1')).harvests===v,n+1,{timeout:18000})
++   const s=await read(); log('PICK',s.here,n+1,JSON.stringify(s.bag))
++   await wait(s.plots[s.here]===0?3650:1610)
++  }
++ }
++ let count=0
++ async function build(k,dye,side){
++  await click('#taskTool')
++  const btn='[data-plan='+k+']'
++  log(k,await p.locator(btn).innerText())
++  await click(btn)
++  if(dye){
++   await click('[data-dye='+dye+']');await click('[data-side="'+side+'"]')
++   const r=await p.locator('.benchScene').boundingBox(),x=r.x+r.width*.55
++   await drag(x,r.y+15,x,r.y+r.height-9)
++   await p.locator('#toYard').waitFor({timeout:9000});await shot(k+'-bench')
++   await click('#toYard')
++   assert.equal((await read()).finishes[k].dye,dye)
++   assert((await read()).built.includes(k))
++  }else{
++   for(let n=1;n<=3;n++){
++    if(n===1){
++     await p.locator('#placePart').scrollIntoViewIfNeeded()
++     const a=await p.locator('#placePart').boundingBox(),t=await p.locator('.target').boundingBox()
++     await drag(a.x+a.width/2,a.y+a.height/2,t.x+t.width/2,t.y+t.height/2);await wait(550)
++     assert.equal((await read()).projects?.[k],1,'Drag did not place the first part of '+k)
++    }else await click('#placePart')
++    assert.equal((await read()).projects[k],n)
++   }
++   await click('#placePart')
++  }
++  const board=await p.locator('#mission').innerText()
++  log('BUILT',k,++count,board.replace(/\s+/g,' '));assert(board.includes(count+'/7'))
++  await shot(String(count)+k)
++ }
++ async function travel(site){
++  await click('#explore')
++  assert((await p.locator('#content').innerText()).includes('건설 '+count+'/7'))
++  log('ROUTE',(await p.locator('#content').innerText()).replace(/\s+/g,' '))
++  await click('#walk'+site)
++  if(mobile){
++   const a=await p.locator('#joystick').boundingBox(),x=a.x+a.width/2,y=a.y+a.height/2
++   await finger('Start',x,y);await finger('Move',x+39,y)
++  }else await p.keyboard.down('ArrowRight')
++  await p.waitForFunction(v=>JSON.parse(localStorage.getItem('meownuri:frontier:1')).here===v,site,{timeout:50000})
++  if(mobile)await finger('End');else await p.keyboard.up('ArrowRight')
++  await wait(950);log('ARRIVAL',site);await shot('at-'+site)
++ }
++ try{
++  await p.goto(web,{timeout:90000});await p.waitForSelector('#startActions:not([inert])')
++  log(await p.title(),viewport);assert.equal(await p.title(),'냥누리 · R21.1');assert.equal(await story(),null);assert.equal(await read(),null)
++  await click('#frontier');await wait(850);await shot('start')
++  await collect(3);await build('house','mint',1);await build('bridge')
++  await collect(3);await build('planter','lavender',2)
++  await travel('woods');await collect(3);await travel('coast');await collect(6)
++  await build('dock','apricot',1);await build('beacon');await travel('stars')
++  await collect(1);await travel('meadow');await build('workshop','mint',2);await build('square')
++  await travel('castle')
++  const before=(await read()).bag.wood;await collect(1);assert.equal((await read()).bag.wood-before,20)
++  const final=await read();log('FINAL',JSON.stringify(final))
++  await p.reload();await click('#frontier');await wait(750)
++  assert.deepEqual(await read(),final)
++  await click('#mission');await shot('journal')
++  assert.equal(await p.locator('[data-pal]').count(),8)
++  assert((await p.locator('#content').innerText()).includes('7/7'))
++  await click('#close');await click('#profile');await click('#settings')
++  const downloading=p.waitForEvent('download');await click('#export')
++  const download=await downloading;const json=fs.readFileSync(await download.path())
++  assert.deepEqual(JSON.parse(json),final)
++  await p.locator('#import').setInputFiles({name:'MEOWNURI_Free.json',mimeType:'application/json',buffer:json})
++  await click('#apply');assert.deepEqual(await read(),final)
++  await click('#profile');await click('#returnHome')
++  await p.waitForSelector('#startActions:not([inert])')
++  assert.equal(await story(),null);assert.deepEqual(errors,[])
++  log('PASS 7/7, 5 regions, 8 cats, x2, reload, file roundtrip, story unchanged')
++ }catch(e){await shot('fail');log((await p.locator('body').innerText()).slice(-410));throw e}finally{await b.close()}
++})().catch(e=>{console.error(e);process.exitCode=1})
+diff --git a/tests/browser/frontier.cjs b/tests/browser/frontier.cjs
+index 56e63b6..0cb0896 100644
+--- a/tests/browser/frontier.cjs
++++ b/tests/browser/frontier.cjs
+@@ -12,7 +12,7 @@ const web=process.env.GAME_URL, mobile=process.argv[2]!=='pc'
+  const finger=(type,x,y)=>touch.send('Input.dispatchTouchEvent',{type:'touch'+type,touchPoints:type==='End'?[]:[{x,y,id:4}]})
+  try{
+  await p.goto(web,{timeout:65000});await p.waitForSelector('#startActions:not([inert])')
+- assert.equal(await p.title(),'냥누리 · R21')
++ assert.equal(await p.title(),'냥누리 · R21.1')
+  if(process.argv[2]==='copy'){
+  // Isolated synthetic ending to exercise both choices without a ten-day replay.
+  for(const inherit of [true,false]){
+diff --git a/tests/browser/journey.cjs b/tests/browser/journey.cjs
+index 553ff9f..340d911 100644
+--- a/tests/browser/journey.cjs
++++ b/tests/browser/journey.cjs
+@@ -1,14 +1,14 @@
+ const {chromium}=require('playwright'),fs=require('node:fs')
+ // Optional Playwright QA. No save injection, clock edits, auto-completion or FWD.
+-const name=process.argv[2]||'desktop',mob=name==='mobile'
+-if(!['mobile','desktop'].includes(name))throw Error('Pass mobile or desktop')
++const name=process.argv[2]||'desktop',mob=name!=='desktop'
++if(!['mobile','desktop','link'].includes(name))throw Error('Pass mobile, desktop or link')
+ const folder=process.env.SHOTS
+ if(folder)fs.mkdirSync(folder,{recursive:true})
+ const sleep=ms=>new Promise(r=>setTimeout(r,ms))
+ ;(async()=>{
+-const b=await chromium.launch({executablePath:process.env.CHROME||chromium.executablePath(),args:['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--enable-webgl','--ignore-gpu-blocklist','--disable-background-timer-throttling']})
++const b=await chromium.launch({...(process.env.GAME_URL?.startsWith('https')&&process.env.HTTPS_PROXY&&{proxy:{server:process.env.HTTPS_PROXY}}),executablePath:process.env.CHROME||chromium.executablePath(),args:['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--enable-webgl','--ignore-gpu-blocklist','--disable-background-timer-throttling']})
+ try{
+-const p=await b.newPage({viewport:mob?{width:366,height:662}:{width:1000,height:670},deviceScaleFactor:1,isMobile:mob,hasTouch:mob})
++const p=await b.newPage({ignoreHTTPSErrors:true,viewport:name==='link'?{width:390,height:844}:mob?{width:366,height:662}:{width:1000,height:670},deviceScaleFactor:1,isMobile:mob,hasTouch:mob})
+ let t=Date.now(),tick=()=>Math.round((Date.now()-t)/100)/10,log=(...a)=>console.log(tick(),...a)
+ let faults=0; p.on('pageerror',e=>{faults++;log('ERROR',e.message)})
+ p.on('response',r=>{if(r.status()>=400){faults++;log('HTTP',r.status(),new URL(r.url()).pathname)}})
+@@ -28,7 +28,7 @@ async function steer(x,y){
+ }
+ const click=async sel=>{const btn=p.locator(sel).first();log('INPUT',sel);await (mob?btn.tap():btn.click());await sleep(400)}
+ let reachedEnd=false, last='',start=0,count=0
+-const snap=async id=>{if(folder)await p.screenshot({path:folder+'/'+id+'.jpg',quality:77,scale:'css',timeout:2100}).catch(()=>log('capture retry deferred'))}
++const snap=async id=>{if(folder)await p.screenshot({path:folder+'/'+id+'.jpg',quality:77,scale:'css',timeout:3800}).catch(()=>log('capture retry deferred'))}
+ await p.addInitScript(()=>{
+  const start=AudioBufferSourceNode.prototype.start
+  AudioBufferSourceNode.prototype.start=function(...args){
+@@ -37,13 +37,13 @@ await p.addInitScript(()=>{
+  }
+ })
+ p.on('console',m=>{if(m.text().startsWith('AUDIO'))log(m.text())})
+-await p.goto(process.env.GAME_URL||'http://127.0.0.1:8080/',{timeout:60000})
++await p.goto(process.env.GAME_URL||'http://127.0.0.1:8080/',{timeout:120000})
+ await p.waitForSelector('#startActions:not([inert])',{timeout:15000})
+-await snap('title');await click('#startNew')
++await snap('title');log('TITLE',await p.title());await click('#startNew')
+ let frames=0;let ctx={p,cdp,click,steer,snap,log,mob,sleep,name}
+ while(tick()<2500){
+  try{
+- if(folder&&tick()-frames>9){frames=tick();await snap('at'+Math.round(frames))}
++ if(folder&&tick()-frames>14){frames=tick();await snap('at'+Math.round(frames))}
+  let ui=await p.evaluate(()=>{
+  let vis=e=>e&&e.getClientRects().length&&getComputedStyle(e).visibility==='visible'&&!e.closest('[hidden],[inert],[aria-hidden="true"]')
+  let buttons=[...document.querySelectorAll('button')].filter(e=>vis(e)&&!e.disabled).map(e=>(e.id||e.className)+'='+ (e.innerText||e.ariaLabel||'').trim().slice(0,50))
+@@ -82,6 +82,17 @@ if(/10일차 끝 ·/.test(sig)){
+   await p.reload();await click('#loadGame');await click('#yardAction')
+   await click('#history');await logbook()
+   ctx.log('RESUMED')
++  if(ctx.name==='link'){
++    const story=()=>p.evaluate(()=>localStorage.getItem('meownuri:sol:17:game:1'))
++    const before=await story()
++    ctx.log('CHOICES',JSON.stringify(JSON.parse(before).choices))
++    await click('#close');await click('#yardAction');await click('#postVillage');await click('#inherit')
++    await click('#mission');await snap('legacy')
++    const copy=await p.evaluate(()=>JSON.parse(localStorage.getItem('meownuri:frontier:1')))
++    if(JSON.stringify(copy.bag)!==JSON.stringify(JSON.parse(before).bag)||before!==await story())throw Error('Village carry-over changed original or lost bag')
++    await click('#close');await click('#profile');await click('#returnHome');await click('#loadGame');await click('#yardAction');await click('#history');await logbook()
++    ctx.log('INHERITED')
++  }
+  }catch(e){throw Error('Journal failure: '+e.message)}
+  return 'exit'
+ }
+@@ -95,7 +106,7 @@ if(has('close')){
+  let [_,item]=sig.match(/(방울|풀잎|물고기) 3개 찾기/)||[]
+  if(item)return click('#seek button[aria-label="'+item+'"]:enabled')
+  }
+- if(has('choose0')&&age>1.2)return click(mob?'#choose0':'#choose1')
++ if(has('choose0')&&age>1.2)return click(ctx.name==='link'&&has('choose2')?'#choose2':mob?'#choose0':'#choose1')
+  if(has('catch')){await p.waitForFunction(()=>Math.abs(parseFloat(document.querySelector('#float').style.left)-50)<8);return click('#catch')}
+  return
+ }
+diff --git a/tests/browser/sizes.cjs b/tests/browser/sizes.cjs
+new file mode 100644
+index 0000000..192ad1c
+--- /dev/null
++++ b/tests/browser/sizes.cjs
+@@ -0,0 +1,43 @@
++const {chromium}=require('playwright'), assert=require('node:assert/strict')
++const web=process.env.GAME_URL
++;(async()=>{
++ const b=await chromium.launch({executablePath:process.env.CHROME||chromium.executablePath(),args:['--no-sandbox','--enable-unsafe-swiftshader','--use-gl=angle','--use-angle=swiftshader'],...(web.startsWith('https')&&process.env.HTTPS_PROXY&&{proxy:{server:process.env.HTTPS_PROXY}})})
++ try{
++ const p=await b.newPage({viewport:{width:366,height:662},isMobile:true,hasTouch:true,ignoreHTTPSErrors:true})
++ const errors=[]
++ p.on('pageerror',e=>errors.push(e.message))
++ p.on('response',r=>{if(r.status()>=400)errors.push(r.status()+' '+r.url())})
++ await p.goto(web,{timeout:120000})
++ await p.waitForSelector('#startActions:not([inert])')
++ const sizes=[[320,568],[366,662],[412,915],[568,320],[844,390],[1280,720]]
++ const check=async ids=>{
++  const faults=await p.evaluate(list=>{
++   const out=[],boxes=[]
++   for(const id of list){
++    const e=document.getElementById(id),r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2
++    if(!e.contains(document.elementFromPoint(x,y))||r.left<0||r.top<0||r.right>innerWidth||r.bottom>innerHeight)out.push([id,'hit or edge',r.toJSON()])
++    if(e.scrollWidth>e.clientWidth+2||e.scrollHeight>e.clientHeight+3)out.push([id,'clip',e.scrollWidth,e.clientWidth,e.scrollHeight,e.clientHeight])
++    for(const [k,a] of boxes)if(Math.min(a.right,r.right)-Math.max(a.left,r.left)>1&&Math.min(a.bottom,r.bottom)-Math.max(a.top,r.top)>1)out.push([k,id,'overlap'])
++    boxes.push([id,r])
++   }
++   return out
++  },ids)
++  console.log(p.viewportSize(),ids[0],JSON.stringify(faults));errors.push(...faults)
++ }
++ const sweep=async (name,ids)=>{
++  for(const [width,height] of sizes){
++   await p.setViewportSize({width,height});await p.waitForTimeout(630)
++   await check(ids)
++   if(process.env.SHOTS)await p.screenshot({path:process.env.SHOTS+'/'+name+width+'.jpg',quality:82,timeout:8500})
++  }
++ }
++ assert.equal(await p.title(),'냥누리 · R21.1')
++ await sweep('title',['extras','frontier','startNew','loadGame','film'])
++ await p.tap('#frontier')
++ await p.waitForSelector('#yardAction:visible')
++ await sweep('village',['profile','mission','stock','joystick','yardAction','taskTool','explore'])
++ await p.tap('#profile');await p.tap('#returnHome')
++ await sweep('resume',['extras','frontier','startNew','loadGame','film'])
++ assert.deepEqual(errors,[]);console.log('PASS',web)
++ }finally{await b.close()}
++})().catch(e=>{console.error(e);process.exitCode=1})
+diff --git a/tests/browser/transfer.cjs b/tests/browser/transfer.cjs
+new file mode 100644
+index 0000000..d9da629
+--- /dev/null
++++ b/tests/browser/transfer.cjs
+@@ -0,0 +1,68 @@
++/* Download and restore two independent saves using different web origins.
++   No injected localStorage. Every context in this test is disposable. */
++const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs')
++const source=process.env.GAME_URL,target=process.env.OTHER_URL
++assert.notEqual(new URL(source).origin,new URL(target).origin)
++;(async()=>{
++ const b=await chromium.launch({executablePath:process.env.CHROME||chromium.executablePath(),args:['--no-sandbox','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'],...(source.startsWith('https')&&process.env.HTTPS_PROXY&&{proxy:{server:process.env.HTTPS_PROXY}})})
++ const p=await b.newPage({viewport:{width:366,height:662},isMobile:true,hasTouch:true,ignoreHTTPSErrors:true})
++ const errors=[]
++ p.on('pageerror',e=>errors.push(e.message))
++ p.on('response',r=>{if(r.status()>=400)errors.push(r.status()+' '+r.url())})
++ const wait=ms=>p.waitForTimeout(ms),tap=async sel=>{await p.tap(sel,{timeout:15000});await wait(460)}
++ const storage=()=>p.evaluate(()=>['meownuri:sol:17:game:1','meownuri:frontier:1'].map(k=>JSON.parse(localStorage.getItem(k))))
++ const home=async()=>{await tap('#profile');await tap('#returnHome')}
++ async function open(url){
++  await p.goto(url,{timeout:120000});await p.waitForSelector('#startActions:not([inert])')
++  console.log(url,await p.title())
++  assert.equal(await p.title(),'냥누리 · R21.1')
++  assert.deepEqual(await storage(),[null,null])
++ }
++ const file=async()=>{
++  await tap('#profile');await tap('#settings')
++  const download=p.waitForEvent('download')
++  await tap('#export')
++  const data=await download
++  const result={name:data.suggestedFilename(),mimeType:'application/json',buffer:fs.readFileSync(await data.path())}
++  console.log('Downloaded',result.name,result.buffer.length)
++  await tap('#close')
++  return result
++ }
++ const restore=async (f,valid=true)=>{
++  await p.locator('#import').setInputFiles(f)
++  if(valid)await tap('#apply')
++  else{
++   await p.waitForSelector('#dialog[open]')
++   await p.waitForFunction(()=>document.querySelector('#title').textContent.includes('읽지 못했어요'))
++   await tap('#close')
++  }
++ }
++ try{
++  await open(source);await tap('#startNew');await p.waitForSelector('#yardAction:visible',{timeout:40000})
++  await tap('#profile');await tap('#settings');await tap('#motion');await tap('#close')
++  const campaign=await file();await home();await tap('#frontier')
++  for(let i=1;i<=3;i++){
++   await tap('#yardAction')
++   await p.waitForFunction(n=>JSON.parse(localStorage.getItem('meownuri:frontier:1')).harvests===n,i,{timeout:17000});await wait(1680)
++  }
++  await tap('#taskTool');await tap('[data-plan=house]');await tap('[data-dye=mint]');await tap('#assemble');await wait(1900);await tap('#toYard')
++  const free=await file(),before=await storage()
++  assert.equal(before[1].finishes.house.dye,'mint')
++  assert.deepEqual(before,[campaign,free].map(f=>JSON.parse(f.buffer)))
++  await open(target)
++  await tap('#extras');await restore(free,false);assert.deepEqual(await storage(),[null,null])
++  await tap('#extras');await restore(campaign);assert.deepEqual(await storage(),[before[0],null])
++  await home();await tap('#frontier')
++  const fresh=await storage()
++  await tap('#profile');await tap('#settings');await restore(campaign,false)
++  assert.deepEqual(await storage(),fresh)
++  await tap('#profile');await tap('#settings');await restore(free)
++  assert.deepEqual(await storage(),before)
++  await p.reload();await tap('#frontier');await tap('#mission')
++  assert.equal(await p.locator('[data-pal]').count(),3)
++  if(process.env.SHOTS)await p.screenshot({path:process.env.SHOTS+'/restored.jpg'})
++  await tap('#close');await home();await tap('#loadGame');await p.waitForSelector('#yardAction:visible')
++  assert.deepEqual(await storage(),before)
++  assert.deepEqual(errors,[]);console.log('PASS both saves, wrong-mode protection, reload and resume')
++ }catch(e){console.log((await p.locator('body').innerText()).slice(-230));throw e}finally{await b.close()}
++})().catch(e=>{console.error(e);process.exitCode=1})
+diff --git a/tests/frontier-r21.test.mjs b/tests/frontier-r21.test.mjs
+index 59b08ca..4331256 100644
+--- a/tests/frontier-r21.test.mjs
++++ b/tests/frontier-r21.test.mjs
+@@ -67,3 +67,25 @@ test('An inherited village is a copy, with no active story decisions, date or ch
+  const snapshot=packVillage(s)
+  for(const k of ['day','choices','take','finished'])assert.equal(k in snapshot,false)
+ })
++test('Building order and exhausted plots roundtrip without changing the yard',()=>{
++ const s=village()
++ for(let n=0;n<2;n++)for(let i=0;i<3;i++)pick(s,'meadow',i)
++ assert.ok(make(s,'house'));assert.ok(make(s,'planter'))
++ const value=packVillage(s)
++ assert.deepEqual(packVillage(reload(s)),value)
++ assert.deepEqual(readVillage({...value,built:['house','bogus','house','planter']}).built,['house','planter'])
++})
++test('Guidance points to actual workshop materials, including when away from the coast',()=>{
++ const s=village()
++ Object.assign(s,{harvests:10,built:['house','planter','dock'],projects:{beacon:3,bridge:3}})
++ s.bag.wood=20
++ assert.match(hint(s),/해변.*돌 8/)
++ s.bag.stone=8
++ assert.match(hint(s),/해변.*고철 4/)
++ s.bag.scrap=4;s.here='stars'
++ assert.match(hint(s),/들판.*공방/)
++ s.here='meadow'
++ assert.match(hint(s),/공방 짓기/)
++ assert.ok(make(s,'workshop'))
++ assert.match(hint(s),/마을 넓히기/)
++})
